@@ -69,7 +69,16 @@ export function ControlDock({
 
   if (collapsed) {
     return (
-      <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-black/35 p-1 opacity-55 backdrop-blur-md transition-opacity hover:opacity-100 focus-within:opacity-100">
+      <div className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-black/35 p-1 opacity-55 backdrop-blur-md transition-opacity hover:opacity-100 focus-within:opacity-100">
+        <button
+          type="button"
+          onClick={onNextTrack}
+          aria-label="Next music track"
+          title={trackTitle ? `Next track (${trackTitle})` : 'Next music track'}
+          className="flex size-7 items-center justify-center rounded-full text-foreground/80 transition-colors hover:bg-white/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <SkipForward className="size-3.5" aria-hidden="true" />
+        </button>
         <button
           type="button"
           onClick={onToggleMute}

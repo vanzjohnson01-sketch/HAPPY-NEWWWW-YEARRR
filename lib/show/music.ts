@@ -11,9 +11,8 @@ export interface MusicTrack {
  * Add `.mp3`, `.wav`, or `.ogg` tracks here or drop them into `./music/`.
  */
 export const MUSIC_CONFIG: MusicTrack[] = [
-  { title: 'Midnight Spark Track 1', url: './music/ssstik.io_1798200162665.mp3' },
-  { title: 'Midnight Spark Track 2', url: './music/ssstik.io_1798199892195.mp3' },
-  { title: 'Custom Track', url: './music/track.mp3' },
+  { title: 'Midnight Spark Track 1', url: './music/ssstik.io_1798199892195.mp3' },
+  { title: 'Midnight Spark Track 2', url: './music/ssstik.io_1798200162665.mp3' },
 ]
 
 export interface AudioBands {
@@ -91,15 +90,13 @@ export class MusicEngine {
   private async preloadFromLocalFolder() {
     if (typeof window === 'undefined') return
 
-    // Merge server-discovered files from `./music/` if available
+    // Discover real files from `./music/` when served via HTTP
     try {
       const res = await fetch('/api/music', { cache: 'no-store' })
       if (res.ok) {
         const data = (await res.json()) as { tracks?: MusicTrack[] }
         if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-          const seen = new Set(data.tracks.map((t) => t.url))
-          const extras = MUSIC_CONFIG.filter((t) => !seen.has(t.url))
-          this.playlist = [...data.tracks, ...extras]
+          this.playlist = data.tracks
         }
       }
     } catch {
@@ -116,6 +113,9 @@ export class MusicEngine {
       const ok = await this.tryLoadTrack(track)
       if (ok) {
         this.trackIndex = idx
+        if (this.audio) {
+          this.audio.loop = this.playlist.length <= 1
+        }
         this.setStatus('ready')
         // Try silent/unmuted autoplay if allowed by browser policy
         await this.tryStartPlayback()
@@ -155,10 +155,13 @@ export class MusicEngine {
     const audio = document.createElement('audio')
     audio.crossOrigin = 'anonymous'
     audio.preload = 'auto'
-    audio.loop = true
+    audio.loop = false
     audio.addEventListener('ended', () => {
       if (this.playlist.length > 1) {
         void this.nextTrack()
+      } else {
+        audio.currentTime = 0
+        void this.tryStartPlayback()
       }
     })
     this.audio = audio
@@ -242,6 +245,9 @@ export class MusicEngine {
     this.trackIndex = 0
     const ok = await this.tryLoadTrack(this.playlist[0])
     if (ok) {
+      if (this.audio) {
+        this.audio.loop = this.playlist.length <= 1
+      }
       this.muted = false
       this.wantPlay = true
       this.setStatus('ready')
