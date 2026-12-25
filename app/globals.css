@@ -1,0 +1,224 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-gold: var(--gold);
+  --color-champagne: var(--champagne);
+  --color-magenta: var(--magenta);
+  --color-cyan: var(--cyan);
+  --color-electric: var(--electric);
+  --color-violet: var(--violet);
+  --color-crimson: var(--crimson);
+  --font-sans: var(--font-ui-raw), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-display-raw), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-sm: calc(var(--radius) * 0.5);
+  --radius-md: calc(var(--radius) * 0.75);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.4);
+  --radius-4xl: calc(var(--radius) * 3);
+}
+
+:root {
+  color-scheme: dark;
+  --background: #04040b;
+  --foreground: #f6f2e9;
+  --card: #0b0b1a;
+  --card-foreground: #f6f2e9;
+  --popover: #0b0b1a;
+  --popover-foreground: #f6f2e9;
+  --primary: #ffc857;
+  --primary-foreground: #1b1303;
+  --secondary: #151526;
+  --secondary-foreground: #f6f2e9;
+  --muted: #111120;
+  --muted-foreground: #a7abc2;
+  --accent: #ff3d9a;
+  --accent-foreground: #1c0411;
+  --destructive: #ff5a5f;
+  --border: rgba(255, 255, 255, 0.12);
+  --input: rgba(255, 255, 255, 0.16);
+  --ring: #ffc857;
+  --radius: 1rem;
+  --gold: #ffc857;
+  --champagne: #ffe7b8;
+  --magenta: #ff3d9a;
+  --cyan: #38e8ff;
+  --electric: #3d7bff;
+  --violet: #9b6bff;
+  --crimson: #ff394d;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: default;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--gold) 45%, transparent);
+    color: #fff;
+  }
+}
+
+/* ─── Atmospheric vignette ─────────────────────────────────────── */
+
+.vignette {
+  background: radial-gradient(
+    ellipse 125% 95% at 50% 44%,
+    rgba(4, 4, 11, 0) 32%,
+    rgba(4, 4, 11, 0.42) 68%,
+    rgba(4, 4, 11, 0.92) 100%
+  );
+}
+
+/* ─── Countdown beats ──────────────────────────────────────────── */
+
+.count-pop {
+  animation: count-pop 0.98s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity, filter;
+}
+
+@keyframes count-pop {
+  0% {
+    opacity: 0;
+    transform: scale(1.7);
+    filter: blur(18px) brightness(2.2);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0) brightness(1.35);
+  }
+  62% {
+    opacity: 1;
+    transform: scale(0.94);
+    filter: blur(0) brightness(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.72);
+    filter: blur(6px) brightness(1.1);
+  }
+}
+
+@keyframes count-fade {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ─── Metallic display type ────────────────────────────────────── */
+
+.text-chrome {
+  background: linear-gradient(
+    180deg,
+    #fff8e6 0%,
+    var(--champagne) 24%,
+    var(--gold) 52%,
+    #c3862a 76%,
+    #ffe4a8 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 26px rgba(255, 200, 87, 0.32));
+}
+
+/* ─── Glass controls ───────────────────────────────────────────── */
+
+.glass {
+  background: rgba(10, 10, 24, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 20px 50px -22px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+.ui-enter {
+  animation: ui-enter 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ui-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.guide-hint {
+  animation: hint-fade 1.4s ease 16s forwards;
+}
+
+@keyframes hint-fade {
+  to {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-enter,
+  .guide-hint {
+    animation: none !important;
+  }
+
+  .count-pop {
+    animation: count-fade 0.9s ease both;
+  }
+}
