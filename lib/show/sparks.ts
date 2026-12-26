@@ -43,10 +43,13 @@ const SPARK_VERT = /* glsl */ `
     float drift = (1.0 - expK) / k;
     vec3 offset = aVelocity * drift;
 
-    // Gentle beat-synced radial hover/pulse for soft Heart Fireworks
+    // Gentle beat-synced mid-air hover/pulse followed by delicate downward drift for Balanced Heart Fireworks
     if (isSoft > 0.5) {
-      float hoverWindow = smoothstep(0.22, 0.55, t);
-      offset *= 1.0 + uBeatPulse * 0.085 * hoverWindow;
+      float hoverWindow = smoothstep(0.22, 0.58, t) * (1.0 - smoothstep(2.1, 3.4, t));
+      offset *= 1.0 + uBeatPulse * 0.095 * hoverWindow;
+      float dropT = max(0.0, t - 0.62);
+      offset.y -= 0.5 * g * dropT * dropT;
+      return aOrigin + offset;
     }
 
     // Subtle cosmic gravitational swirl around burst origin for spiraling galaxy arms & stardust eddies
@@ -136,12 +139,13 @@ const SPARK_VERT = /* glsl */ `
     gl_Position = projectionMatrix * vec4(viewPos, 1.0);
 
     float s = aProps.z * 6.2831;
-    float flicker = 0.48 + 0.52 * sin(t * (isSoft > 0.5 ? 18.0 : 40.0) + s) * sin(t * 14.0 + s * 2.7);
-    float tw = mix(1.0, flicker, aDynamics.y);
+    float softTwinkleRamp = isSoft > 0.5 ? mix(0.28, 1.0, smoothstep(0.45, 0.92, f)) : 1.0;
+    float flicker = 0.52 + 0.48 * sin(t * (isSoft > 0.5 ? 16.0 : 40.0) + s) * sin(t * 13.0 + s * 2.7);
+    float tw = mix(1.0, flicker, aDynamics.y * softTwinkleRamp);
     float fade = isSoft > 0.5
-      ? smoothstep(0.0, 0.09, f) * pow(1.0 - smoothstep(0.42, 1.0, f), 1.35)
+      ? smoothstep(0.0, 0.1, f) * pow(1.0 - smoothstep(0.46, 1.0, f), 1.4)
       : pow(1.0 - f, 1.38) * smoothstep(0.0, 0.035, f);
-    float hot = isSoft > 0.5 ? (0.76 + 0.22 * uBeatPulse) : (0.68 + 0.72 * (1.0 - f));
+    float hot = isSoft > 0.5 ? (0.68 + 0.18 * uBeatPulse) : (0.72 + 0.78 * (1.0 - f));
 
     vColor = vec4(aColor * hot, baseOpacity * fade * max(0.0, tw));
     vQuad = position.xy;
@@ -162,14 +166,14 @@ const SPARK_FRAG = /* glsl */ `
 
     float r2 = dot(vQuad, vQuad);
     if (vSoft > 0.5) {
-      // Balanced, refined natural glow for Heart Fireworks — crisp, soft, never blown out
-      float softDot = exp(-r2 * 10.5) * 0.92 + exp(-r2 * 2.8) * 0.16;
+      // Balanced, refined natural glow for Heart Fireworks — crisp, soft, never blown out or blinding
+      float softDot = exp(-r2 * 11.5) * 0.86 + exp(-r2 * 3.0) * 0.14;
       float along = clamp(y * 0.5 + 0.5, 0.0, 1.0);
-      float softStreak = exp(-x * x * 10.0) * pow(along, 1.2) * 0.72 + exp(-pow((y - 0.62) * 3.8, 2.0) - x * x * 8.0) * 0.85;
-      float intensity = mix(softDot, softStreak, vStreak * 0.65);
+      float softStreak = exp(-x * x * 10.5) * pow(along, 1.25) * 0.65 + exp(-pow((y - 0.62) * 3.8, 2.0) - x * x * 8.5) * 0.78;
+      float intensity = mix(softDot, softStreak, vStreak * 0.55);
       float a = intensity * vColor.a;
       if (a < 0.004) discard;
-      gl_FragColor = vec4(vColor.rgb * a * 0.72, 1.0);
+      gl_FragColor = vec4(vColor.rgb * a * 0.62, 1.0);
       return;
     }
 

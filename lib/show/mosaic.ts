@@ -240,14 +240,15 @@ export class CardMosaic {
     return this.target > 0.5
   }
 
-  update(time: number, dt: number, flash = 0, burstGlow: RGB = [0, 0, 0]) {
+  update(time: number, dt: number, flash = 0, burstGlow: RGB = [0, 0, 0], beatPulse = 0) {
     if (!this.ready) return
     this.progress = damp(this.progress, this.target, 2.5, dt)
 
-    // Cast live firework reflection tint and specular luminance across the floating cards
-    const r = 1.02 + flash * 0.42 + burstGlow[0] * 0.65
-    const g = 1.02 + flash * 0.38 + burstGlow[1] * 0.65
-    const b = 1.02 + flash * 0.36 + burstGlow[2] * 0.65
+    // Cast live firework reflection tint, specular luminance, and gentle beat warmth across floating cards
+    const beatLift = beatPulse * 0.14
+    const r = 1.02 + beatLift + flash * 0.42 + burstGlow[0] * 0.65
+    const g = 1.02 + beatLift * 0.85 + flash * 0.38 + burstGlow[1] * 0.65
+    const b = 1.02 + beatLift * 0.92 + flash * 0.36 + burstGlow[2] * 0.65
     for (const mesh of this.meshes) {
       ;(mesh.material as THREE.MeshBasicMaterial).color.setRGB(r, g, b)
     }
@@ -259,10 +260,11 @@ export class CardMosaic {
     this.group.visible = true
     this.group.position.y = 32 + Math.sin(time * 0.6) * 0.65
     this.group.rotation.y = Math.sin(time * 0.22) * 0.07
-    this.writeInstances(time, dt)
+    this.group.scale.setScalar(1 + beatPulse * 0.045)
+    this.writeInstances(time, dt, beatPulse)
   }
 
-  private writeInstances(time: number, dt: number) {
+  private writeInstances(time: number, dt: number, beatPulse = 0) {
     const p = clamp(this.progress, 0, 1)
     const formation = this.formations[this.shape]
     if (!formation) return
@@ -297,7 +299,7 @@ export class CardMosaic {
           item.scatterRot.y * (1 - move),
           item.scatterRot.z * (1 - move) + swirl * 0.18,
         )
-        const pulse = 1 + 0.038 * Math.sin(time * 1.7 + index * 1.3)
+        const pulse = 1 + 0.038 * Math.sin(time * 1.7 + index * 1.3) + beatPulse * 0.042
         this.dummy.scale.setScalar(local <= 0.001 ? 0.0001 : Math.max(0.05, scale) * pulse)
         this.dummy.updateMatrix()
         mesh.setMatrixAt(j, this.dummy.matrix)

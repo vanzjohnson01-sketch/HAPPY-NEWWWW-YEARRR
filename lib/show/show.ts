@@ -10,7 +10,7 @@ import { Landscape } from './landscape'
 import { MatrixRain } from './matrix-rain'
 import { CardMosaic, type MosaicShape } from './mosaic'
 import { clamp, damp, easeInOutCubic, lerp, pick, rand, TAU } from './math'
-import { MusicEngine, type MusicStatus } from './music'
+import { MusicEngine, type MusicSnapshot } from './music'
 import {
   LINEAR_PALETTES,
   SHOW_PALETTES,
@@ -26,15 +26,16 @@ import { SparkSystem, type SparkInit } from './sparks'
 import { Starfield } from './starfield'
 import { MetallicTitle } from './title3d'
 
-export type ShowPhase = 'countdown' | 'launch' | 'title' | 'finale'
-export type PresetId = 'rocket' | 'finale' | 'matrix' | 'mosaic'
+export type ShowPhase = 'countdown' | 'launch' | 'title' | 'finale' | 'interactive'
+export type PresetId = 'rocket' | 'finale' | 'heart' | 'matrix' | 'mosaic'
 export type BurstKind = 'starburst' | 'supernova' | 'willow' | 'pulsar' | 'galaxy' | 'nebula' | 'heart'
 
 export interface ShowHandlers {
   onPhase?: (phase: ShowPhase) => void
   onCountdown?: (value: number | null) => void
   onPreset?: (preset: PresetId) => void
-  onMusicStatus?: (status: MusicStatus, trackTitle: string | null) => void
+  onMusicSnapshot?: (snapshot: MusicSnapshot) => void
+  onTimeline?: (time: number, stageIndex: number) => void
   onReady?: () => void
 }
 
@@ -54,9 +55,39 @@ const POSES: Record<string, Pose> = {
   launch: { px: 0, py: 7.5, pz: 35, lx: 0, ly: 19.5, lz: 0, fov: 56 },
   title: { px: 0, py: 14, pz: 40, lx: 0, ly: 19.5, lz: 0, fov: 52 },
   finale: { px: 0, py: 22, pz: 108, lx: 0, ly: 28, lz: -34, fov: 55 },
+  heart: { px: 0, py: 24, pz: 84, lx: 0, ly: 34, lz: -30, fov: 52 },
   rocket: { px: 0, py: 7.5, pz: 35, lx: 0, ly: 19.5, lz: 0, fov: 56 },
   matrix: { px: 0, py: 26, pz: 66, lx: 0, ly: 26, lz: -18, fov: 56 },
 }
+
+/** Precomputed arc-length-uniform 3D parametric heart points for finely spaced, symmetrical Heart Fireworks. */
+const HEART_TABLE_SAMPLES = 720
+const HEART_ARC_ANGLES: Float32Array = (() => {
+  const xs = new Float32Array(HEART_TABLE_SAMPLES + 1)
+  const ys = new Float32Array(HEART_TABLE_SAMPLES + 1)
+  const cum = new Float32Array(HEART_TABLE_SAMPLES + 1)
+  for (let i = 0; i <= HEART_TABLE_SAMPLES; i++) {
+    const a = (i / HEART_TABLE_SAMPLES) * TAU
+    xs[i] = (16 * Math.sin(a) ** 3) / 16
+    ys[i] = (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a) + 2.4) / 16
+    if (i > 0) {
+      const dx = xs[i] - xs[i - 1]
+      const dy = ys[i] - ys[i - 1]
+      cum[i] = cum[i - 1] + Math.hypot(dx, dy)
+    }
+  }
+  const total = cum[HEART_TABLE_SAMPLES] || 1
+  const out = new Float32Array(HEART_TABLE_SAMPLES)
+  let ptr = 0
+  for (let k = 0; k < HEART_TABLE_SAMPLES; k++) {
+    const target = (k / HEART_TABLE_SAMPLES) * total
+    while (ptr < HEART_TABLE_SAMPLES - 1 && cum[ptr + 1] < target) ptr++
+    const seg = Math.max(1e-6, cum[ptr + 1] - cum[ptr])
+    const frac = (target - cum[ptr]) / seg
+    out[k] = ((ptr + frac) / HEART_TABLE_SAMPLES) * TAU
+  }
+  return out
+})()
 
 /** Strict 5-Stage Sequence timing in seconds (driven by audio.currentTime or internal fallback clock). */
 const TIMING = {
@@ -161,7 +192,7 @@ export class ShowStage {
   private nextAutoShellAt = 0
   private nextRocketLoopAt = 0
   private nextHeartAt = 0
-  private paused = false
+  private lastTimelineEmitAt = -1
 
   private clock = 0
   private lastFrame = 0
@@ -172,7 +203,6 @@ export class ShowStage {
   private flash = 0
   private shake = 0
   private beatPulse = 0
-  private padTarget = -1
   private lastAudioAccentAt = -10
 
   private readonly camPos = new THREE.Vector3()
@@ -227,19 +257,19 @@ export class ShowStage {
 
     const envMap = this.buildEnvironment()
 
-    this.sparks = new SparkSystem(this.scene, coarse ? 10500 : 26000)
-    this.smoke = new SmokeSystem(this.scene, this.lights, coarse ? 850 : 2000)
-    this.rings = new ShockwaveRings(this.scene, 18)
-    this.flares = new LensFlares(this.scene, 16)
+    this.sparks = new SparkSystem(this.scene, coarse ? 12000 : 32000)
+    this.smoke = new SmokeSystem(this.scene, this.lights, coarse ? 900 : 2200)
+    this.rings = new ShockwaveRings(this.scene, 20)
+    this.flares = new LensFlares(this.scene, 18)
     this.countdown3d = new Countdown3D(this.scene)
-    this.stars = new Starfield(this.scene, coarse ? 1800 : 3800)
+    this.stars = new Starfield(this.scene, coarse ? 2000 : 4200)
     this.rain = new MatrixRain(this.scene, coarse ? 1100 : 1900)
     this.title = new MetallicTitle(this.scene, envMap)
     this.mosaic = new CardMosaic(this.scene)
     this.landscape = new Landscape(this.scene)
 
-    this.music = new MusicEngine((status, title) => {
-      this.handlers.onMusicStatus?.(status, title)
+    this.music = new MusicEngine((snapshot) => {
+      this.handlers.onMusicSnapshot?.(snapshot)
     })
 
     this.composer = new EffectComposer(this.renderer)
@@ -258,7 +288,11 @@ export class ShowStage {
     window.addEventListener('pointermove', this.onPointerMove)
     window.addEventListener('pointerup', this.onPointerUp)
     window.addEventListener('pointercancel', this.onPointerUp)
+    // Automatically unlock and start audio on the very first click, tap, scroll, or keypress
     window.addEventListener('pointerdown', this.onUnlockAudio, { passive: true })
+    window.addEventListener('touchstart', this.onUnlockAudio, { passive: true })
+    window.addEventListener('wheel', this.onUnlockAudio, { passive: true })
+    window.addEventListener('scroll', this.onUnlockAudio, { passive: true })
     window.addEventListener('keydown', this.onUnlockAudio, { passive: true })
 
     // Launch directly into Stage 1 (Immediate Countdown & Cosmic Rain) at frame 0.
@@ -303,7 +337,6 @@ export class ShowStage {
   startShow(immediate = false) {
     this.sound.start()
     if (!immediate) this.music.restartFromZero()
-    this.paused = false
     this.clearShow()
     this.countdown3d.clear()
     this.title.setReveal(0)
@@ -335,6 +368,124 @@ export class ShowStage {
     this.handlers.onCountdown?.(null)
     this.handlers.onPreset?.(this.preset)
     this.setPhase('countdown')
+    this.handlers.onTimeline?.(0, 0)
+  }
+
+  /** Scrub directly to any timestamp in the 5-stage sequence (0:00 – 0:48+). */
+  seekSequence(targetSeconds: number) {
+    this.sound.unlock()
+    void this.music.unlock()
+    const t = clamp(targetSeconds, 0, 48)
+    this.music.seekTo(t)
+    this.clearShow()
+    this.countdown3d.clear()
+    this.pending = []
+    this.mode = 'sequence'
+    this.preset = 'finale'
+    this.showTime = t
+    this.orbitYaw = this.orbitYawTarget = 0
+    this.orbitPitch = this.orbitPitchTarget = 0
+    this.orbitZoom = this.orbitZoomTarget = 1
+    this.handlers.onCountdown?.(null)
+    this.handlers.onPreset?.('finale')
+
+    if (t < TIMING.launchAt) {
+      // Stage 1: Intro & Cosmic Rain
+      this.countdownStage = TIMING.countdownBeats.filter((b) => t >= b + 0.15).length
+      this.stage4Entered = false
+      this.stage5Entered = false
+      this.launchWave2Fired = false
+      this.launchWave3Fired = false
+      this.title.setReveal(0)
+      this.mosaic.setVisible(false)
+      this.landscape.setTarget(0)
+      this.rain.setImmediate(1)
+      this.fountainActive = false
+      this.camFrom = { ...POSES.countdownStart }
+      this.camTo = { ...POSES.countdownEnd }
+      this.camT = clamp(t / TIMING.launchAt, 0, 1)
+      this.camDuration = TIMING.launchAt
+      this.setPhase('countdown')
+    } else if (t < TIMING.titleAt) {
+      // Stage 2: Close-Up Supernova Rocket Launch
+      this.countdownStage = 3
+      this.stage4Entered = false
+      this.stage5Entered = false
+      this.launchWave2Fired = t >= 11.2
+      this.launchWave3Fired = t >= 13.8
+      this.title.setReveal(0)
+      this.mosaic.setVisible(false)
+      this.landscape.setTarget(0)
+      this.rain.setTarget(0)
+      this.fountainActive = false
+      this.moveCamera('launch', 0.85)
+      this.setPhase('launch')
+      this.launchRocket({
+        x: 0,
+        toX: 0,
+        z: 6,
+        toY: 34,
+        duration: TIMING.rocketFlight,
+        palette: 'gold',
+        kind: 'starburst',
+        scale: 1.6,
+        plume: true,
+        closeUp: true,
+      })
+    } else if (t < TIMING.finaleAt) {
+      // Stage 3: Kinetic 3D Title Reveal
+      this.countdownStage = 3
+      this.stage4Entered = false
+      this.stage5Entered = false
+      this.launchWave2Fired = true
+      this.launchWave3Fired = true
+      this.title.setReveal(1)
+      this.mosaic.setVisible(false)
+      this.landscape.setTarget(0)
+      this.rain.setTarget(0)
+      this.fountainActive = false
+      this.moveCamera('title', 0.95)
+      this.setPhase('title')
+      this.burst(-16, 32, -8, 'magenta', 'supernova', 1.2)
+      this.burst(16, 31, -10, 'cyan', 'galaxy', 1.2)
+    } else if (t < TIMING.interactiveAt) {
+      // Stage 4: Panoramic Explosive Universe Finale
+      this.countdownStage = 3
+      this.stage4Entered = true
+      this.stage5Entered = false
+      this.launchWave2Fired = true
+      this.launchWave3Fired = true
+      this.title.setReveal(0)
+      this.mosaic.setVisible(false)
+      this.landscape.setTarget(1)
+      this.rain.setTarget(0)
+      this.fountainActive = true
+      this.nextAutoShellAt = this.clock + 0.15
+      this.nextHeartAt = this.clock + 1.8
+      this.moveCamera('finale', 1.2)
+      this.setPhase('finale')
+      this.launchAutoShell('supernova')
+      this.launchAutoShell('heart')
+    } else {
+      // Stage 5: Interactive Free-Roam & Mosaic
+      this.countdownStage = 3
+      this.stage4Entered = true
+      this.stage5Entered = true
+      this.launchWave2Fired = true
+      this.launchWave3Fired = true
+      this.mode = 'preset'
+      this.preset = 'finale'
+      this.title.setReveal(0)
+      this.landscape.setTarget(1)
+      this.rain.setTarget(0)
+      this.fountainActive = true
+      this.nextAutoShellAt = this.clock + 0.25
+      this.nextHeartAt = this.clock + 2.2
+      this.moveCamera('finale', 1.1)
+      this.setPhase('interactive')
+    }
+
+    this.handlers.onTimeline?.(t, this.stageIndexForTime(t))
   }
 
   async unlockMusic() {
@@ -347,35 +498,41 @@ export class ShowStage {
     return this.music.loadLocalFiles(files)
   }
 
+  async selectMusicTrack(index: number) {
+    this.sound.unlock()
+    await this.music.selectTrack(index)
+  }
+
   async nextMusicTrack() {
     this.sound.unlock()
     await this.music.nextTrack()
   }
 
-  setPaused(paused: boolean) {
-    this.paused = paused
-    this.music.setPaused(paused)
+  setVolume(level: number) {
+    this.sound.unlock()
+    this.sound.setVolume(level)
+    this.music.setVolume(level)
   }
 
   setPreset(preset: PresetId) {
     this.sound.unlock()
     void this.music.unlock()
-    this.paused = false
     this.applyPreset(preset, preset === 'mosaic')
   }
 
-  /** Launch a balanced Heart Firework shell on demand (e.g. from the toolbar). */
-  launchHeartFirework() {
+  /** Launch a balanced Heart Firework shell on demand. */
+  launchHeartFirework(xOffset?: number, yTarget?: number) {
     this.sound.unlock()
+    const tx = xOffset ?? rand(-14, 14)
     this.launchRocket({
-      x: rand(-10, 10),
-      toX: rand(-14, 14),
+      x: tx * 0.72,
+      toX: tx,
       z: this.preset === 'rocket' ? 2 : -26,
-      toY: this.preset === 'rocket' ? 30 : rand(38, 48),
-      duration: 1.05,
+      toY: yTarget ?? (this.preset === 'rocket' ? 30 : rand(38, 48)),
+      duration: 1.02,
       palette: 'heart',
       kind: 'heart',
-      scale: this.preset === 'rocket' ? 0.95 : 1.15,
+      scale: this.preset === 'rocket' ? 0.95 : 1.16,
       plume: false,
     })
   }
@@ -398,10 +555,23 @@ export class ShowStage {
     this.orbitZoom = this.orbitZoomTarget = 1
     this.moveCamera(preset, 1.45)
     this.nextRocketLoopAt = this.clock + 0.2
-    this.nextAutoShellAt = this.clock + (preset === 'matrix' ? 1.15 : 0.2)
-    this.nextHeartAt = this.clock + 1.4
-    this.setPhase('finale')
+    this.nextAutoShellAt = this.clock + (preset === 'matrix' ? 1.15 : preset === 'heart' ? 1.6 : 0.2)
+    this.nextHeartAt = this.clock + (preset === 'heart' ? 2.2 : 1.4)
+    this.setPhase('interactive')
     this.handlers.onPreset?.(preset)
+
+    if (preset === 'heart') {
+      // Launch a symmetrical choreographed trio of balanced Heart Fireworks right away
+      this.launchHeartFirework(0, 44)
+      this.pending.push({
+        at: this.clock + 0.42,
+        fn: () => this.launchHeartFirework(-22, 39),
+      })
+      this.pending.push({
+        at: this.clock + 0.68,
+        fn: () => this.launchHeartFirework(22, 39),
+      })
+    }
   }
 
   setMuted(muted: boolean) {
@@ -436,6 +606,9 @@ export class ShowStage {
     window.removeEventListener('pointerup', this.onPointerUp)
     window.removeEventListener('pointercancel', this.onPointerUp)
     window.removeEventListener('pointerdown', this.onUnlockAudio)
+    window.removeEventListener('touchstart', this.onUnlockAudio)
+    window.removeEventListener('wheel', this.onUnlockAudio)
+    window.removeEventListener('scroll', this.onUnlockAudio)
     window.removeEventListener('keydown', this.onUnlockAudio)
     this.music.dispose()
     this.sound.dispose()
@@ -490,6 +663,18 @@ export class ShowStage {
     return { px: 0, py: 33, pz: -30 + distance, lx: 0, ly: 33, lz: -30, fov }
   }
 
+  private stageIndexForTime(t: number): number {
+    if (t < TIMING.launchAt) return 0
+    if (t < TIMING.titleAt) return 1
+    if (t < TIMING.finaleAt) return 2
+    if (t < TIMING.interactiveAt) return 3
+    return 4
+  }
+
+  private isFreeRoamPhase(): boolean {
+    return this.phase === 'finale' || this.phase === 'interactive'
+  }
+
   private resize() {
     const rect = this.canvas.getBoundingClientRect()
     const width = Math.max(1, Math.round(rect.width || window.innerWidth))
@@ -501,7 +686,7 @@ export class ShowStage {
     this.composer.setSize(width, height)
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
-    if (this.mode === 'preset' && this.preset === 'mosaic' && this.phase === 'finale') {
+    if (this.mode === 'preset' && this.preset === 'mosaic' && this.isFreeRoamPhase()) {
       this.moveCamera('mosaic', 0.8)
     }
   }
@@ -654,30 +839,31 @@ export class ShowStage {
     }
   }
 
-  /** Dedicated Balanced Heart Firework: crisp, symmetrical 3D heart outline with restrained natural glow and gentle beat-synced hover. */
+  /** Dedicated Balanced Heart Firework: crisp, arc-length-uniform symmetrical 3D heart outline with restrained natural glow and gentle beat-synced hover. */
   private emitBalancedHeart(x: number, y: number, z: number, scale: number) {
     const pal = LINEAR_PALETTES.heart
-    const outlineCount = Math.max(96, Math.round(180 * this.density))
-    const innerCount = Math.max(36, Math.round(64 * this.density))
-    const yaw = rand(-0.26, 0.26)
+    const outlineCount = Math.max(116, Math.round(216 * this.density))
+    const innerCount = Math.max(44, Math.round(78 * this.density))
+    const yaw = rand(-0.22, 0.22)
     const cy = Math.cos(yaw)
     const sy = Math.sin(yaw)
 
     const spawnLayer = (count: number, radiusMult: number, sizeRange: [number, number], opacity: number) => {
       for (let i = 0; i < count; i++) {
-        const a = (i / count) * TAU
-        // Classic crisp parametric heart normalized to ~[-1, 1]
+        // Uniform arc-length angle lookup ensures crisp, evenly spaced particles around the entire heart silhouette
+        const tableIdx = Math.floor((i / count) * HEART_TABLE_SAMPLES) % HEART_TABLE_SAMPLES
+        const a = HEART_ARC_ANGLES[tableIdx]
         const hx = (16 * Math.sin(a) ** 3) / 16
         const hy = (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a) + 2.4) / 16
-        // Subtle 3D sculptural thickness around the heart contour
-        const hz = Math.sin(a * 2) * 0.08 + rand(-0.04, 0.04)
+        // Subtle sculptural 3D ribbon thickness
+        const hz = Math.sin(a * 2) * 0.065 + rand(-0.025, 0.025)
 
         const rx = hx * cy + hz * sy
         const rz = -hx * sy + hz * cy
 
-        const expandSpeed = 30 * scale * radiusMult * rand(0.96, 1.04)
-        // Soft warm rose, muted crimson, soft blush pink, and occasional gentle gold accent
-        const col = i % 11 === 0 ? pal[3] : pal[i % 4 === 0 ? 2 : i % 3 === 0 ? 1 : 0]
+        const expandSpeed = 30.5 * scale * radiusMult * rand(0.975, 1.025)
+        // Soft warm rose, muted crimson, soft blush pink, and occasional gentle gold glint
+        const col = i % 13 === 0 ? pal[3] : pal[i % 4 === 0 ? 2 : i % 3 === 0 ? 1 : 0]
 
         this.sparks.add({
           x,
@@ -688,32 +874,32 @@ export class ShowStage {
           vz: rz * expandSpeed,
           color: col,
           size: rand(sizeRange[0], sizeRange[1]),
-          life: rand(3.1, 4.0),
+          life: rand(3.3, 4.2),
           opacity,
-          gravity: 1.75,
-          drag: 2.25,
-          twinkle: 0.42,
-          trail: 0.55,
+          gravity: 1.55,
+          drag: 2.35,
+          twinkle: 0.48,
+          trail: 0.48,
           soft: true,
         })
       }
     }
 
-    // Crisp outer heart silhouette + subtle warm inner echo ring (zero harsh white blowout)
-    spawnLayer(outlineCount, 1.0, [0.75, 1.08], 0.88)
-    spawnLayer(innerCount, 0.78, [0.55, 0.82], 0.55)
+    // Crisp evenly spaced outer heart + delicate inner echo (zero harsh white core flash or blowout)
+    spawnLayer(outlineCount, 1.0, [0.72, 1.02], 0.84)
+    spawnLayer(innerCount, 0.77, [0.52, 0.76], 0.48)
 
-    // Restrained warm rose ambient glow & delicate wisps — intentionally NO blinding white core or heavy lens flare
+    // Restrained warm rose ambient light & delicate nebula wisp — intentionally NO blinding white core or heavy lens flare
     const softRose = pal[0]
-    this.pushLight(x, y, z, softRose, 1.05 * scale)
-    this.ambientGlow[0] = Math.min(1.5, this.ambientGlow[0] + softRose[0] * 0.16 * scale)
-    this.ambientGlow[1] = Math.min(1.5, this.ambientGlow[1] + softRose[1] * 0.16 * scale)
-    this.ambientGlow[2] = Math.min(1.5, this.ambientGlow[2] + softRose[2] * 0.16 * scale)
+    this.pushLight(x, y, z, softRose, 0.92 * scale)
+    this.ambientGlow[0] = Math.min(1.4, this.ambientGlow[0] + softRose[0] * 0.14 * scale)
+    this.ambientGlow[1] = Math.min(1.4, this.ambientGlow[1] + softRose[1] * 0.14 * scale)
+    this.ambientGlow[2] = Math.min(1.4, this.ambientGlow[2] + softRose[2] * 0.14 * scale)
 
-    this.smoke.nebulaCloud(x, y, z, pal[1], pal[0], 0.52 * scale, false)
+    this.smoke.nebulaCloud(x, y, z, pal[1], pal[0], 0.46 * scale, false)
     const sfxScale = this.music.isPlaying ? 0.35 : 0.75
-    this.sound.pop(clamp(x / 65, -1, 1), 0.75 * sfxScale)
-    this.sound.crackle(clamp(x / 65, -1, 1), 0.45 * sfxScale, 0.14)
+    this.sound.pop(clamp(x / 65, -1, 1), 0.72 * sfxScale)
+    this.sound.crackle(clamp(x / 65, -1, 1), 0.42 * sfxScale, 0.14)
   }
 
   private spawnChainReaction(
@@ -1424,8 +1610,9 @@ export class ShowStage {
       this.stage5Entered = true
       this.mode = 'preset'
       this.preset = 'finale'
+      this.setPhase('interactive')
       this.nextAutoShellAt = this.clock + 0.35
-      this.nextHeartAt = this.clock + 3.2
+      this.nextHeartAt = this.clock + 3.0
     }
   }
 
@@ -1460,6 +1647,15 @@ export class ShowStage {
             ),
         })
       }
+    } else if (this.preset === 'heart') {
+      if (this.clock >= this.nextHeartAt && this.rockets.length < 7) {
+        this.launchHeartFirework(rand(-26, 26), rand(36, 50))
+        this.nextHeartAt = this.clock + rand(1.45, 2.25)
+      }
+      if (this.clock >= this.nextAutoShellAt && this.rockets.length < 7) {
+        this.launchAutoShell(pick(['willow', 'galaxy', 'nebula']))
+        this.nextAutoShellAt = this.clock + rand(2.2, 3.6)
+      }
     } else {
       const gap =
         this.preset === 'matrix'
@@ -1484,16 +1680,16 @@ export class ShowStage {
   private applyAudioReactivity() {
     const { subBass, mids, highs, subBassPeak, midPeak, highPeak } = this.music.bands
 
-    // Gentle Heart Firework radial pulse driven by mids + sub-bass
-    const targetPulse = clamp(mids * 0.68 + subBass * 0.42, 0, 1)
+    // Gentle Heart Firework & Mosaic radial pulse driven by mids + sub-bass
+    const targetPulse = clamp(mids * 0.68 + subBass * 0.46, 0, 1)
     this.beatPulse = Math.max(targetPulse, this.beatPulse * 0.9)
 
-    // Sub-bass: micro camera shake + supernova shockwaves on heavy bass peaks
-    if (subBassPeak && this.clock - this.lastAudioAccentAt > 0.55) {
+    // Sub-bass: deep supernova booms, expanding shockwaves, and micro camera shake
+    if (subBassPeak && this.clock - this.lastAudioAccentAt > 0.5) {
       this.lastAudioAccentAt = this.clock
-      this.shake = Math.min(1.5, this.shake + 0.14 + subBass * 0.22)
+      this.shake = Math.min(1.5, this.shake + 0.15 + subBass * 0.24)
       if (this.phase === 'title') {
-        this.title.addFlash(0.28 + subBass * 0.35)
+        this.title.addFlash(0.3 + subBass * 0.38)
         this.rings.spawn({
           x: rand(-14, 14),
           y: rand(24, 34),
@@ -1501,40 +1697,44 @@ export class ShowStage {
           color: palettePrimary(pick(['magenta', 'cyan', 'gold'])),
           radius: 22 + subBass * 12,
           duration: 0.9,
-          intensity: 0.55,
+          intensity: 0.58,
           start: this.clock,
         })
-      } else if (this.phase === 'finale' && this.rockets.length < 8) {
-        this.launchAutoShell(pick(['supernova', 'pulsar', 'galaxy']))
+      } else if (this.isFreeRoamPhase() && this.rockets.length < 8) {
+        if (this.preset === 'heart') {
+          this.launchHeartFirework(rand(-24, 24), rand(38, 48))
+        } else {
+          this.launchAutoShell(pick(['supernova', 'pulsar', 'galaxy']))
+        }
       }
     }
 
-    // Mids: rocket launch accents & balanced Heart Firework appearances on swells
-    if (midPeak && this.phase === 'finale' && this.preset !== 'rocket' && this.clock - this.lastAudioAccentAt > 0.45) {
+    // Mids: rocket launch accents, cinematic swells & balanced Heart Firework appearances
+    if (midPeak && this.isFreeRoamPhase() && this.preset !== 'rocket' && this.clock - this.lastAudioAccentAt > 0.44) {
       this.lastAudioAccentAt = this.clock
-      if (Math.random() < 0.38) {
+      if (this.preset === 'heart' || Math.random() < 0.4) {
         this.launchAutoShell('heart')
       }
     }
 
-    // Highs: shimmering stardust sparkles on crisp high-frequency peaks
-    if (highPeak && (this.phase === 'title' || this.phase === 'finale')) {
-      const n = Math.max(2, Math.round(6 * this.density))
+    // Highs: sparkling crackles, ember shimmers, and star twinkle
+    if (highPeak && (this.phase === 'title' || this.isFreeRoamPhase())) {
+      const n = Math.max(3, Math.round(7 * this.density))
       for (let i = 0; i < n; i++) {
         this.sparks.add({
           x: rand(-48, 48),
           y: rand(22, 56),
           z: rand(-46, -12),
-          vx: rand(-1.5, 1.5),
-          vy: rand(-0.6, 1.2),
-          vz: rand(-1.5, 1.5),
+          vx: rand(-1.6, 1.6),
+          vy: rand(-0.6, 1.3),
+          vz: rand(-1.6, 1.6),
           color: i % 2 === 0 ? WHITE_HOT : palettePrimary(pick(['gold', 'cyan', 'magenta'])),
-          size: rand(0.32, 0.58),
+          size: rand(0.32, 0.6),
           life: rand(0.6, 1.25),
           gravity: 1.5,
           drag: 1.8,
           twinkle: 0.98,
-          trail: 0.3,
+          trail: 0.32,
         })
       }
     }
@@ -1550,47 +1750,51 @@ export class ShowStage {
 
     const rawDt = (now - this.lastFrame) / 1000
     this.lastFrame = now
-    const realDt = clamp(Number.isFinite(rawDt) ? rawDt : 0.016, 0.001, 0.05)
-    const dt = this.paused ? 0 : realDt
+    const dt = clamp(Number.isFinite(rawDt) ? rawDt : 0.016, 0.001, 0.05)
     this.clock += dt
     const time = this.clock
 
-    const bands = this.music.sample(time, realDt)
+    const bands = this.music.sample(time, dt)
 
-    if (!this.paused) {
-      // Drive the 5-stage sequence from live audio.currentTime when music is playing, or smoothly from internal clock
-      const audioTime = this.music.currentTime
-      if (this.mode === 'sequence') {
-        if (audioTime !== null && audioTime >= this.showTime - 0.15) {
-          this.showTime = Math.max(this.showTime, audioTime)
-        } else {
-          this.showTime += dt
-        }
+    // Drive the 5-stage sequence from live audio.currentTime when music is playing, or smoothly from internal clock
+    const audioTime = this.music.currentTime
+    if (this.mode === 'sequence') {
+      if (audioTime !== null && audioTime >= this.showTime - 0.15 && audioTime - this.showTime < 1.5) {
+        this.showTime = Math.max(this.showTime, audioTime)
+      } else {
+        this.showTime += dt
       }
-
-      if (this.pending.length > 0) {
-        const due = this.pending.filter((item) => item.at <= time)
-        if (due.length > 0) {
-          this.pending = this.pending.filter((item) => item.at > time)
-          for (const item of due) item.fn()
-        }
-      }
-
-      this.updateSequence(dt)
-      this.updatePreset(dt)
-      this.applyAudioReactivity()
-      this.updateRockets(dt)
-      if (this.phase === 'title' || this.phase === 'launch') this.emitEmbers(dt, bands.highs)
-
-      const decay = Math.exp(-dt * 2.55)
-      for (let i = 0; i < this.lights.colors.length; i++) this.lights.colors[i] *= decay
-      const glowDecay = Math.exp(-dt * 1.95)
-      this.ambientGlow[0] *= glowDecay
-      this.ambientGlow[1] *= glowDecay
-      this.ambientGlow[2] *= glowDecay
-
-      this.camT = Math.min(1, this.camT + dt / Math.max(0.001, this.camDuration))
+    } else {
+      this.showTime = Math.min(48, this.showTime + dt)
     }
+
+    if (time - this.lastTimelineEmitAt >= 0.12) {
+      this.lastTimelineEmitAt = time
+      this.handlers.onTimeline?.(this.showTime, this.stageIndexForTime(this.showTime))
+    }
+
+    if (this.pending.length > 0) {
+      const due = this.pending.filter((item) => item.at <= time)
+      if (due.length > 0) {
+        this.pending = this.pending.filter((item) => item.at > time)
+        for (const item of due) item.fn()
+      }
+    }
+
+    this.updateSequence(dt)
+    this.updatePreset(dt)
+    this.applyAudioReactivity()
+    this.updateRockets(dt)
+    if (this.phase === 'title' || this.phase === 'launch') this.emitEmbers(dt, bands.highs)
+
+    const decay = Math.exp(-dt * 2.55)
+    for (let i = 0; i < this.lights.colors.length; i++) this.lights.colors[i] *= decay
+    const glowDecay = Math.exp(-dt * 1.95)
+    this.ambientGlow[0] *= glowDecay
+    this.ambientGlow[1] *= glowDecay
+    this.ambientGlow[2] *= glowDecay
+
+    this.camT = Math.min(1, this.camT + dt / Math.max(0.001, this.camDuration))
 
     const k = easeInOutCubic(this.camT)
     const cur = this.camCurrent
@@ -1608,7 +1812,7 @@ export class ShowStage {
       const titleElapsed = Math.max(0, this.showTime - TIMING.titleAt)
       sweepX = Math.sin(titleElapsed * 0.55 - 0.8) * 11.5
       sweepY = Math.cos(titleElapsed * 0.44) * 1.8
-    } else if (this.phase === 'finale' && this.camT < 1 && this.preset === 'finale') {
+    } else if (this.isFreeRoamPhase() && this.camT < 1 && this.preset === 'finale') {
       const arc = Math.sin(this.camT * Math.PI)
       sweepX = arc * 19
       sweepY = arc * 7.5
@@ -1627,10 +1831,10 @@ export class ShowStage {
       this.camera.updateProjectionMatrix()
     }
 
-    if (this.phase === 'finale') {
-      this.orbitYaw = damp(this.orbitYaw, this.orbitYawTarget, 5.2, realDt)
-      this.orbitPitch = damp(this.orbitPitch, this.orbitPitchTarget, 5.2, realDt)
-      this.orbitZoom = damp(this.orbitZoom, this.orbitZoomTarget, 6.0, realDt)
+    if (this.isFreeRoamPhase()) {
+      this.orbitYaw = damp(this.orbitYaw, this.orbitYawTarget, 5.2, dt)
+      this.orbitPitch = damp(this.orbitPitch, this.orbitPitchTarget, 5.2, dt)
+      this.orbitZoom = damp(this.orbitZoom, this.orbitZoomTarget, 6.0, dt)
       const off = this.camPos.clone().sub(this.camLook)
       const radius = off.length() * this.orbitZoom
       const theta = Math.atan2(off.x, off.z) + this.orbitYaw
@@ -1645,9 +1849,7 @@ export class ShowStage {
     this.camera.position.copy(this.camPos)
     this.camera.lookAt(this.camLook)
 
-    if (!this.paused) {
-      this.shake = Math.max(0, this.shake - dt * 1.95)
-    }
+    this.shake = Math.max(0, this.shake - dt * 1.95)
     if (this.shake > 0.001) {
       const amp = this.shake * (this.reducedMotion ? 0.12 : 0.5)
       this.camera.position.x += Math.sin(time * 63.7) * amp
@@ -1656,31 +1858,14 @@ export class ShowStage {
     }
 
     const pointScale = this.pointScale
-    if (!this.paused) {
-      this.flash = Math.max(0, this.flash - dt * 2.35)
-    }
-    this.bloom.strength = 0.5 + this.flash * 0.28 + bands.subBass * 0.08
-
-    // Duck synthesized ambient pad completely while local soundtrack is actively playing
-    const desiredPad = this.music.isPlaying
-      ? 0
-      : this.phase === 'countdown'
-        ? 0.35
-        : this.phase === 'launch'
-          ? 0.52
-          : this.phase === 'title'
-            ? 0.58
-            : 0.44
-    if (Math.abs(desiredPad - this.padTarget) > 0.05) {
-      this.padTarget = desiredPad
-      this.sound.padLevel(desiredPad)
-    }
+    this.flash = Math.max(0, this.flash - dt * 2.35)
+    this.bloom.strength = 0.48 + this.flash * 0.28 + bands.subBass * 0.09
 
     this.stars.update(time, pointScale, bands.highs)
     this.rain.update(time, dt, pointScale)
     this.landscape.update(time, dt, this.ambientGlow)
     this.title.update(time, dt, this.lights)
-    this.mosaic.update(time, dt, this.flash, this.ambientGlow)
+    this.mosaic.update(time, dt, this.flash, this.ambientGlow, this.beatPulse)
     this.sparks.update(time, this.beatPulse)
     this.smoke.update(time, pointScale)
     this.rings.update(time, this.camera)
@@ -1698,7 +1883,7 @@ export class ShowStage {
   }
 
   private onWheel = (event: WheelEvent) => {
-    if (this.phase !== 'finale') return
+    if (!this.isFreeRoamPhase()) return
     this.orbitZoomTarget = clamp(this.orbitZoomTarget + event.deltaY * 0.0005, 0.65, 1.45)
   }
 
@@ -1724,7 +1909,7 @@ export class ShowStage {
     ) {
       this.pointerMoved = true
     }
-    if (this.pointerMoved && this.phase === 'finale') {
+    if (this.pointerMoved && this.isFreeRoamPhase()) {
       this.orbitYawTarget = clamp(this.orbitYawTarget - dx * 0.0034, -1.65, 1.65)
       this.orbitPitchTarget = clamp(this.orbitPitchTarget + dy * 0.0024, -0.35, 0.58)
     }
@@ -1735,7 +1920,7 @@ export class ShowStage {
     const moved = this.pointerMoved
     this.pointerId = null
     this.pointerMoved = false
-    if (moved || this.phase !== 'finale' || this.paused) return
+    if (moved || !this.isFreeRoamPhase()) return
     this.launchAtScreen(event.clientX, event.clientY)
   }
 
@@ -1755,7 +1940,12 @@ export class ShowStage {
     const ty = clamp(hit.y, narrow ? 16 : 18, narrow ? 44 : 66)
     const tz = narrow ? 4 : rand(-44, -18)
 
-    const useHeart = this.preset === 'mosaic' ? Math.random() < 0.55 : Math.random() < 0.25
+    const useHeart =
+      this.preset === 'heart'
+        ? true
+        : this.preset === 'mosaic'
+          ? Math.random() < 0.6
+          : Math.random() < 0.28
     this.launchRocket({
       x: tx * 0.84,
       toX: tx,
@@ -1764,7 +1954,7 @@ export class ShowStage {
       duration: rand(0.75, 1.02),
       palette: useHeart ? 'heart' : pick(SHOW_PALETTES),
       kind: useHeart ? 'heart' : pick<BurstKind>(['supernova', 'galaxy', 'willow', 'pulsar', 'nebula', 'starburst']),
-      scale: useHeart ? rand(0.95, 1.2) : rand(1.05, 1.48),
+      scale: useHeart ? rand(0.98, 1.24) : rand(1.05, 1.48),
       plume: !useHeart && narrow,
       closeUp: !useHeart && narrow,
     })

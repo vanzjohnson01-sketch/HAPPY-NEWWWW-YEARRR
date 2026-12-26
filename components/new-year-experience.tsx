@@ -1,11 +1,22 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Music2 } from 'lucide-react'
+import { Volume2 } from 'lucide-react'
 import { CountdownOverlay } from './countdown-overlay'
 import { ControlDock } from './control-dock'
-import type { MusicStatus } from '@/lib/show/music'
+import { MUSIC_CONFIG, type MusicSnapshot } from '@/lib/show/music'
 import type { PresetId, ShowPhase, ShowStage } from '@/lib/show/show'
+
+const INITIAL_MUSIC: MusicSnapshot = {
+  status: 'loading',
+  needsGesture: false,
+  tracks: MUSIC_CONFIG.map((t) => ({ title: t.title, url: t.url })),
+  trackIndex: 0,
+  trackTitle: MUSIC_CONFIG[0]?.title ?? 'Midnight Spark',
+  volume: 0.82,
+  muted: false,
+  isSynthFallback: false,
+}
 
 export default function NewYearExperience() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -14,11 +25,10 @@ export default function NewYearExperience() {
   const [phase, setPhase] = useState<ShowPhase>('countdown')
   const [countdown, setCountdown] = useState<number | null>(null)
   const [preset, setPreset] = useState<PresetId>('finale')
-  const [muted, setMuted] = useState(false)
-  const [paused, setPaused] = useState(false)
   const [cardsVisible, setCardsVisible] = useState(false)
-  const [musicStatus, setMusicStatus] = useState<MusicStatus>('loading')
-  const [trackTitle, setTrackTitle] = useState<string | null>(null)
+  const [music, setMusic] = useState<MusicSnapshot>(INITIAL_MUSIC)
+  const [timelineTime, setTimelineTime] = useState(0)
+  const [stageIndex, setStageIndex] = useState(0)
   const [failed, setFailed] = useState(false)
 
   useEffect(() => {
@@ -33,9 +43,10 @@ export default function NewYearExperience() {
           onPhase: setPhase,
           onCountdown: setCountdown,
           onPreset: setPreset,
-          onMusicStatus: (status, title) => {
-            setMusicStatus(status)
-            setTrackTitle(title)
+          onMusicSnapshot: setMusic,
+          onTimeline: (t, idx) => {
+            setTimelineTime(t)
+            setStageIndex(idx)
           },
         })
         stageRef.current = stage
@@ -59,7 +70,6 @@ export default function NewYearExperience() {
   }, [phase])
 
   const handlePreset = useCallback((next: PresetId) => {
-    setPaused(false)
     setCardsVisible(next === 'mosaic')
     stageRef.current?.setPreset(next)
   }, [])
@@ -67,59 +77,53 @@ export default function NewYearExperience() {
   const handleToggleCards = useCallback(() => {
     setCardsVisible((current) => {
       const next = !current
-      stageRef.current?.setCardsVisible(next, preset === 'mosaic' ? 'heart' : '2027')
+      stageRef.current?.setCardsVisible(next, preset === 'mosaic' || preset === 'heart' ? 'heart' : '2027')
       return next
     })
   }, [preset])
 
-  const handleLaunchHeart = useCallback(() => {
-    stageRef.current?.launchHeartFirework()
+  const handleVolumeChange = useCallback((volume: number) => {
+    stageRef.current?.setVolume(volume)
   }, [])
 
-  const handleSelectMusicFiles = useCallback((files: FileList | null) => {
-    void stageRef.current?.loadMusicFiles(files)
+  const handleToggleMute = useCallback(() => {
+    stageRef.current?.setMuted(!music.muted)
+  }, [music.muted])
+
+  const handleSelectTrack = useCallback((index: number) => {
+    void stageRef.current?.selectMusicTrack(index)
   }, [])
 
   const handleNextTrack = useCallback(() => {
     void stageRef.current?.nextMusicTrack()
   }, [])
 
-  const handleUnlockMusic = useCallback(() => {
-    setMuted(false)
+  const handleSelectMusicFiles = useCallback((files: FileList | null) => {
+    void stageRef.current?.loadMusicFiles(files)
+  }, [])
+
+  const handleSeekTimeline = useCallback((seconds: number) => {
+    setCardsVisible(false)
+    stageRef.current?.seekSequence(seconds)
+  }, [])
+
+  const handleUnlockSound = useCallback(() => {
     stageRef.current?.setMuted(false)
     void stageRef.current?.unlockMusic()
   }, [])
 
-  const handleToggleMute = useCallback(() => {
-    setMuted((current) => {
-      const next = !current
-      stageRef.current?.setMuted(next)
-      return next
-    })
-  }, [])
-
-  const handleTogglePause = useCallback(() => {
-    setPaused((current) => {
-      const next = !current
-      stageRef.current?.setPaused(next)
-      return next
-    })
-  }, [])
-
   const handleReplay = useCallback(() => {
-    setPaused(false)
     setCardsVisible(false)
     stageRef.current?.startShow()
   }, [])
 
-  const showDock = phase !== 'countdown'
-  const showTapForMusic = musicStatus === 'ready' && !muted && !failed
+  const showTapForSound = music.needsGesture && !music.muted && !failed
 
   return (
     <main
       data-phase={phase}
       data-preset={preset}
-      data-music={musicStatus}
+      data-music={music.status}
       className="relative h-dvh w-full overflow-hidden bg-background text-foreground select-none"
     >
       <canvas
@@ -131,18 +135,20 @@ export default function NewYearExperience() {
 
       <div className="vignette pointer-events-none absolute inset-0" aria-hidden="true" />
 
-      {/* Tiny, non-blocking floating pill when browser autoplay waits for first interaction */}
-      {showTapForMusic && (
-        <button
-          type="button"
-          onClick={handleUnlockMusic}
-          aria-label="Tap for Music"
-          className="glass ui-enter fixed top-4 right-4 z-20 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-foreground/90 transition-transform hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <Music2 className="size-3.5 text-primary" aria-hidden="true" />
-          <span>Tap for Music</span>
-        </button>
-      )}
+      {/* Tiny, non-blocking floating "Tap for Sound" corner pill that fades away the instant audio starts */}
+      <button
+        type="button"
+        onClick={handleUnlockSound}
+        aria-label="Tap for Sound"
+        aria-hidden={!showTapForSound}
+        tabIndex={showTapForSound ? 0 : -1}
+        className={`glass fixed top-4 right-4 z-20 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-foreground/95 transition-all duration-500 hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          showTapForSound ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-2 opacity-0'
+        }`}
+      >
+        <Volume2 className="size-3.5 text-primary" aria-hidden="true" />
+        <span>Tap for Sound</span>
+      </button>
 
       {failed && (
         <div className="absolute inset-0 z-30 flex items-center justify-center px-6">
@@ -158,22 +164,23 @@ export default function NewYearExperience() {
 
       <CountdownOverlay value={countdown} />
 
-      {showDock && !failed && (
+      {!failed && (
         <div className="pointer-events-none fixed right-3 bottom-3 z-20 flex flex-col items-end gap-1.5 pb-[env(safe-area-inset-bottom)]">
           <ControlDock
             preset={preset}
-            muted={muted}
-            paused={paused}
             cardsVisible={cardsVisible}
-            trackTitle={trackTitle}
+            music={music}
+            timelineTime={timelineTime}
+            stageIndex={stageIndex}
             defaultCollapsed
             onPreset={handlePreset}
-            onToggleMute={handleToggleMute}
-            onTogglePause={handleTogglePause}
             onToggleCards={handleToggleCards}
-            onLaunchHeart={handleLaunchHeart}
-            onSelectMusicFiles={handleSelectMusicFiles}
+            onVolumeChange={handleVolumeChange}
+            onToggleMute={handleToggleMute}
+            onSelectTrack={handleSelectTrack}
             onNextTrack={handleNextTrack}
+            onSelectMusicFiles={handleSelectMusicFiles}
+            onSeekTimeline={handleSeekTimeline}
             onReplay={handleReplay}
           />
         </div>

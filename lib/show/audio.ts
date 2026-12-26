@@ -1,15 +1,15 @@
 import { clamp } from './math'
 
 /**
- * Fully synthesized Web Audio API sound engine: cinematic pad, rocket whooshes,
- * deep sub-bass booms, crisp pops, and fine sparkling crackles.
+ * Spatial Web Audio API fireworks sound-effects engine:
+ * rocket whooshes, seismic sub-bass supernova booms, crisp pops, sparkling crackles, and countdown beats.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
   private noiseBuffer: AudioBuffer | null = null
-  private padGain: GainNode | null = null
-  private baseLevel = 0.62
+  private baseLevel = 0.56
+  private userVolume = 0.82
   private muted = false
   private lastBurstAt = 0
 
@@ -27,9 +27,9 @@ export class SoundEngine {
     try {
       const ctx = new Ctor()
       const master = ctx.createGain()
-      master.gain.value = this.muted ? 0 : this.baseLevel
+      master.gain.value = this.muted ? 0 : this.baseLevel * this.userVolume
       const limiter = ctx.createDynamicsCompressor()
-      limiter.threshold.value = -15
+      limiter.threshold.value = -14
       limiter.knee.value = 22
       limiter.ratio.value = 5
       limiter.attack.value = 0.004
@@ -39,7 +39,6 @@ export class SoundEngine {
       this.ctx = ctx
       this.master = master
       this.noiseBuffer = this.makeNoise(ctx)
-      this.buildPad(ctx, master)
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => {})
       }
@@ -49,7 +48,7 @@ export class SoundEngine {
     }
   }
 
-  /** Safely unlock suspended audio on the user's first pointer or keyboard gesture. */
+  /** Safely unlock suspended audio on the user's first pointer, scroll, or keyboard gesture. */
   unlock() {
     if (!this.ctx) {
       this.start()
@@ -60,18 +59,26 @@ export class SoundEngine {
     }
   }
 
+  setVolume(level: number) {
+    this.userVolume = clamp(level, 0, 1)
+    if (this.userVolume > 0.005) this.muted = false
+    this.syncGain()
+  }
+
   setMuted(muted: boolean) {
     this.muted = muted
     if (!muted) this.unlock()
-    if (!this.ctx || !this.master) return
-    this.master.gain.cancelScheduledValues(this.ctx.currentTime)
-    this.master.gain.setTargetAtTime(muted ? 0 : this.baseLevel, this.ctx.currentTime, 0.05)
+    this.syncGain()
   }
 
-  /** 0..1 intensity of the ambient cinematic pad. */
-  padLevel(level: number) {
-    if (!this.ctx || !this.padGain) return
-    this.padGain.gain.setTargetAtTime(clamp(level, 0, 1) * 0.48, this.ctx.currentTime, 1.4)
+  private syncGain() {
+    if (!this.ctx || !this.master) return
+    this.master.gain.cancelScheduledValues(this.ctx.currentTime)
+    this.master.gain.setTargetAtTime(
+      this.muted ? 0 : this.baseLevel * this.userVolume,
+      this.ctx.currentTime,
+      0.04,
+    )
   }
 
   whoosh(pan = 0, volume = 1, duration = 1.05) {
@@ -159,7 +166,7 @@ export class SoundEngine {
     this.crackle(pan, 0.65 + scale * 0.52, 0.1 + Math.random() * 0.16)
   }
 
-  /** Crisp mid-high pop for secondary crackle bursts. */
+  /** Crisp mid-high pop for secondary crackle bursts and gentle Heart Fireworks. */
   pop(pan = 0, volume = 0.7) {
     const ctx = this.ctx
     if (!ctx || ctx.state !== 'running' || !this.noiseBuffer) return
@@ -243,7 +250,6 @@ export class SoundEngine {
     const ctx = this.ctx
     this.ctx = null
     this.master = null
-    this.padGain = null
     this.noiseBuffer = null
     if (ctx) void ctx.close().catch(() => {})
   }
@@ -262,45 +268,5 @@ export class SoundEngine {
     if ('pan' in node) (node as StereoPannerNode).pan.value = clamp(pan, -1, 1)
     node.connect(this.master!)
     return node
-  }
-
-  private buildPad(ctx: AudioContext, master: GainNode) {
-    const padGain = ctx.createGain()
-    padGain.gain.value = 0
-    padGain.connect(master)
-    const filter = ctx.createBiquadFilter()
-    filter.type = 'lowpass'
-    filter.frequency.value = 660
-    filter.Q.value = 0.55
-    filter.connect(padGain)
-
-    const voices: Array<[number, OscillatorType, number]> = [
-      [55, 'sine', 0.16],
-      [110, 'sine', 0.22],
-      [164.81, 'triangle', 0.16],
-      [220, 'sine', 0.18],
-      [277.18, 'triangle', 0.12],
-      [329.63, 'sine', 0.13],
-      [493.88, 'sine', 0.06],
-    ]
-    voices.forEach(([freq, type, level], i) => {
-      const osc = ctx.createOscillator()
-      osc.type = type
-      osc.frequency.value = freq
-      osc.detune.value = (i % 2 ? 1 : -1) * 4
-      const gain = ctx.createGain()
-      gain.gain.value = level
-      const lfo = ctx.createOscillator()
-      lfo.frequency.value = 0.045 + i * 0.018
-      const lfoGain = ctx.createGain()
-      lfoGain.gain.value = level * 0.4
-      lfo.connect(lfoGain)
-      lfoGain.connect(gain.gain)
-      osc.connect(gain)
-      gain.connect(filter)
-      osc.start()
-      lfo.start()
-    })
-    this.padGain = padGain
   }
 }
