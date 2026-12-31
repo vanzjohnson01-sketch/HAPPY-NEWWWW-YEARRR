@@ -199,6 +199,7 @@ export class ShowStage {
   private frameHandle = 0
   private running = false
   private disposed = false
+  private audioPromptResolved = false
 
   private flash = 0
   private shake = 0
@@ -269,8 +270,13 @@ export class ShowStage {
     this.landscape = new Landscape(this.scene)
 
     this.music = new MusicEngine((snapshot) => {
+      if (snapshot.status === 'playing' || (snapshot.status === 'fallback' && !snapshot.needsGesture)) {
+        this.audioPromptResolved = true
+      }
       this.handlers.onMusicSnapshot?.(snapshot)
     })
+    // Push initial snapshot so UI immediately reflects current audio state
+    this.handlers.onMusicSnapshot?.(this.music.snapshot)
 
     this.composer = new EffectComposer(this.renderer)
     this.composer.setPixelRatio(this.pixelRatio)
@@ -288,12 +294,14 @@ export class ShowStage {
     window.addEventListener('pointermove', this.onPointerMove)
     window.addEventListener('pointerup', this.onPointerUp)
     window.addEventListener('pointercancel', this.onPointerUp)
-    // Automatically unlock and start audio on the very first click, tap, scroll, or keypress
-    window.addEventListener('pointerdown', this.onUnlockAudio, { passive: true })
-    window.addEventListener('touchstart', this.onUnlockAudio, { passive: true })
-    window.addEventListener('wheel', this.onUnlockAudio, { passive: true })
-    window.addEventListener('scroll', this.onUnlockAudio, { passive: true })
-    window.addEventListener('keydown', this.onUnlockAudio, { passive: true })
+    // Automatically unlock and start audio on the very first click, tap, or keypress (capture phase for mobile/iOS)
+    window.addEventListener('click', this.onUnlockAudio, { capture: true, passive: true })
+    window.addEventListener('touchend', this.onUnlockAudio, { capture: true, passive: true })
+    window.addEventListener('pointerup', this.onUnlockAudio, { capture: true, passive: true })
+    window.addEventListener('pointerdown', this.onUnlockAudio, { capture: true, passive: true })
+    window.addEventListener('keydown', this.onUnlockAudio, { capture: true, passive: true })
+    document.addEventListener('visibilitychange', this.onVisibilityChange)
+    window.addEventListener('pageshow', this.onVisibilityChange)
 
     // Launch directly into Stage 1 (Immediate Countdown & Cosmic Rain) at frame 0.
     this.startShow(true)
@@ -488,7 +496,37 @@ export class ShowStage {
     this.handlers.onTimeline?.(t, this.stageIndexForTime(t))
   }
 
+  /**
+   * Called synchronously from the welcome "Tap to Enter with Sound & Music" prompt.
+   * Unlocks Web Audio SFX + music inside the user gesture and launches Stage 1 cleanly in sync.
+   */
+  beginWithSound() {
+    this.audioPromptResolved = true
+    this.sound.setMuted(false)
+    this.sound.unlock()
+    this.music.setMuted(false)
+    void this.music.unlock()
+    if (this.mode === 'sequence' && this.showTime < 14) {
+      this.showTime = 0
+      this.countdownStage = 0
+      this.countdown3d.clear()
+      this.handlers.onCountdown?.(null)
+      this.camFrom = { ...POSES.countdownStart }
+      this.camTo = { ...POSES.countdownEnd }
+      this.camT = 0
+      this.camDuration = TIMING.launchAt
+      this.handlers.onTimeline?.(0, 0)
+    }
+  }
+
+  /** Allow viewer to dismiss the initial sound prompt and watch muted. */
+  beginMuted() {
+    this.audioPromptResolved = true
+    this.setMuted(true)
+  }
+
   async unlockMusic() {
+    this.audioPromptResolved = true
     this.sound.unlock()
     return this.music.unlock()
   }
@@ -605,11 +643,13 @@ export class ShowStage {
     window.removeEventListener('pointermove', this.onPointerMove)
     window.removeEventListener('pointerup', this.onPointerUp)
     window.removeEventListener('pointercancel', this.onPointerUp)
-    window.removeEventListener('pointerdown', this.onUnlockAudio)
-    window.removeEventListener('touchstart', this.onUnlockAudio)
-    window.removeEventListener('wheel', this.onUnlockAudio)
-    window.removeEventListener('scroll', this.onUnlockAudio)
-    window.removeEventListener('keydown', this.onUnlockAudio)
+    window.removeEventListener('click', this.onUnlockAudio, true)
+    window.removeEventListener('touchend', this.onUnlockAudio, true)
+    window.removeEventListener('pointerup', this.onUnlockAudio, true)
+    window.removeEventListener('pointerdown', this.onUnlockAudio, true)
+    window.removeEventListener('keydown', this.onUnlockAudio, true)
+    document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    window.removeEventListener('pageshow', this.onVisibilityChange)
     this.music.dispose()
     this.sound.dispose()
     this.sparks.dispose()
@@ -731,7 +771,7 @@ export class ShowStage {
       this.smoke.launchPlume(rocket.x, 0.5, rocket.z, 1.2 + rocket.scale * 0.45)
       this.pushLight(rocket.x, 4, rocket.z, palettePrimary('magenta'), 2.6)
     }
-    const sfxScale = this.music.isPlaying ? 0.42 : 0.95
+    const sfxScale = this.music.isPlaying ? 0.58 : 0.95
     this.sound.whoosh(clamp(rocket.toX / 65, -1, 1), (rocket.closeUp ? 1.25 : 0.85) * sfxScale, Math.max(0.7, rocket.duration))
     if (rocket.kind !== 'heart') {
       this.shake = Math.min(1.45, this.shake + (rocket.closeUp ? 0.42 : 0.18))
@@ -897,7 +937,7 @@ export class ShowStage {
     this.ambientGlow[2] = Math.min(1.4, this.ambientGlow[2] + softRose[2] * 0.14 * scale)
 
     this.smoke.nebulaCloud(x, y, z, pal[1], pal[0], 0.46 * scale, false)
-    const sfxScale = this.music.isPlaying ? 0.35 : 0.75
+    const sfxScale = this.music.isPlaying ? 0.5 : 0.8
     this.sound.pop(clamp(x / 65, -1, 1), 0.72 * sfxScale)
     this.sound.crackle(clamp(x / 65, -1, 1), 0.42 * sfxScale, 0.14)
   }
@@ -946,7 +986,7 @@ export class ShowStage {
         this.pushLight(cx, cy, cz, pick(pal), 1.45 * scale)
       }
     }
-    const sfxScale = this.music.isPlaying ? 0.38 : 0.85
+    const sfxScale = this.music.isPlaying ? 0.54 : 0.88
     this.sound.pop(clamp(x / 65, -1, 1), 0.78 * scale * sfxScale)
     this.sound.crackle(clamp(x / 65, -1, 1), 0.9 * scale * sfxScale, 0.02)
   }
@@ -1266,7 +1306,7 @@ export class ShowStage {
     this.flash = Math.min(1.85, this.flash + 0.4 * scale)
     this.shake = Math.min(1.65, this.shake + (this.phase === 'title' || this.phase === 'launch' ? 0.5 : 0.25) * scale)
     this.title.addFlash(0.5 * scale)
-    const sfxScale = this.music.isPlaying ? 0.42 : 1.0
+    const sfxScale = this.music.isPlaying ? 0.62 : 1.0
     this.sound.burst(scale, clamp(x / 65, -1, 1), sfxScale)
   }
 
@@ -1375,7 +1415,7 @@ export class ShowStage {
       const value = 3 - this.countdownStage
       this.handlers.onCountdown?.(value)
       this.countdown3d.trigger(value, this.clock, 1.75)
-      if (!this.music.isPlaying) this.sound.tick(this.countdownStage)
+      this.sound.tick(this.countdownStage, this.music.isPlaying ? 0.58 : 1.0)
 
       const colors: RGB[] = [palettePrimary('cyan'), palettePrimary('magenta'), palettePrimary('gold')]
       const secColors: RGB[] = [palettePrimary('violet'), palettePrimary('cyan'), palettePrimary('magenta')]
@@ -1756,10 +1796,15 @@ export class ShowStage {
 
     const bands = this.music.sample(time, dt)
 
-    // Drive the 5-stage sequence from live audio.currentTime when music is playing, or smoothly from internal clock
+    // Drive the 5-stage sequence from live audio.currentTime when music is playing, or smoothly from internal clock.
+    // While waiting on mobile/QR for the viewer's initial tap-for-sound gesture, hold right before Beat 1 so they don't miss the countdown!
+    const waitingForInitialTap =
+      !this.audioPromptResolved && this.music.snapshot.needsGesture && !this.music.snapshot.muted
     const audioTime = this.music.currentTime
     if (this.mode === 'sequence') {
-      if (audioTime !== null && audioTime >= this.showTime - 0.15 && audioTime - this.showTime < 1.5) {
+      if (waitingForInitialTap && this.showTime < 0.9) {
+        this.showTime = Math.min(0.9, this.showTime + dt * 0.25)
+      } else if (audioTime !== null && audioTime >= this.showTime - 0.15 && audioTime - this.showTime < 1.5) {
         this.showTime = Math.max(this.showTime, audioTime)
       } else {
         this.showTime += dt
@@ -1877,9 +1922,21 @@ export class ShowStage {
 
   // ── Pointer & audio unlock input ─────────────────────────────────
 
-  private onUnlockAudio = () => {
+  private onUnlockAudio = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest('[data-no-audio-unlock]')) {
+      return
+    }
     this.sound.unlock()
-    void this.music.unlock()
+    if (!this.music.snapshot.muted) {
+      void this.music.unlock()
+    }
+  }
+
+  private onVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      this.sound.unlock()
+      this.music.resumeIfNeeded()
+    }
   }
 
   private onWheel = (event: WheelEvent) => {

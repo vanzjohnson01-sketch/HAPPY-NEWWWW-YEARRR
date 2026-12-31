@@ -7,8 +7,8 @@ const nextConfig = {
     unoptimized: true,
   },
   outputFileTracingIncludes: {
-    '/api/music': ['./music/**/*'],
-    '/music/[filename]': ['./music/**/*'],
+    '/api/music': ['./public/music/**/*', './music/**/*'],
+    '/music/[filename]': ['./public/music/**/*', './music/**/*'],
   },
   async headers() {
     return [

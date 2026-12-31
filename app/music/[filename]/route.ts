@@ -3,7 +3,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { NextRequest, NextResponse } from 'next/server'
 
-const MUSIC_DIR = path.join(process.cwd(), 'music')
+const MUSIC_DIRS = [path.join(process.cwd(), 'public', 'music'), path.join(process.cwd(), 'music')]
 
 const MIME_BY_EXT: Record<string, string> = {
   '.mp3': 'audio/mpeg',
@@ -25,16 +25,24 @@ export async function GET(
     return new NextResponse('Unsupported audio format', { status: 400 })
   }
 
-  const fullPath = path.join(MUSIC_DIR, safeName)
-  if (!fullPath.startsWith(MUSIC_DIR)) {
-    return new NextResponse('Forbidden', { status: 403 })
+  let fullPath = ''
+  let stat: ReturnType<typeof statSync> | null = null
+  for (const dir of MUSIC_DIRS) {
+    const candidate = path.join(dir, safeName)
+    if (!candidate.startsWith(dir)) continue
+    try {
+      const candidateStat = statSync(candidate)
+      if (candidateStat.isFile()) {
+        fullPath = candidate
+        stat = candidateStat
+        break
+      }
+    } catch {
+      // Try next directory
+    }
   }
 
-  let stat: ReturnType<typeof statSync>
-  try {
-    stat = statSync(fullPath)
-    if (!stat.isFile()) return new NextResponse('Not found', { status: 404 })
-  } catch {
+  if (!stat || !fullPath) {
     return new NextResponse('Audio file not found', { status: 404 })
   }
 

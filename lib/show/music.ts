@@ -7,12 +7,12 @@ export interface MusicTrack {
 }
 
 /**
- * Configurable local soundtrack playlist loaded from `./music/`.
- * Supports `.mp3`, `.wav`, and `.ogg` tracks — drop files into `./music/` or edit entries here.
+ * Configurable local soundtrack playlist served from `/music/` (static `public/music/` + `./music/` fallback).
+ * Supports `.mp3`, `.wav`, and `.ogg` tracks — drop files into `public/music/` or `./music/`.
  */
 export const MUSIC_CONFIG: MusicTrack[] = [
-  { title: 'Midnight Spark Anthem I', url: './music/ssstik.io_1798199892195.mp3' },
-  { title: 'Midnight Spark Anthem II', url: './music/ssstik.io_1798200162665.mp3' },
+  { title: 'Midnight Spark Anthem I', url: '/music/ssstik.io_1798199892195.mp3' },
+  { title: 'Midnight Spark Anthem II', url: '/music/ssstik.io_1798200162665.mp3' },
 ]
 
 export interface AudioBands {
@@ -46,7 +46,7 @@ interface Deck {
 const CROSSFADE_SEC = 2.4
 const SYNTH_TRACK_INDEX = -1
 
-/** Emotional cinematic chord progression (Dm9 -> Bbmaj7 -> Fadd9 -> Csus4/A7) for fallback soundtrack. */
+/** Emotional cinematic chord progression (Dm9 -> Bbmaj7 -> Fadd9 -> C6/9) for fallback soundtrack. */
 const CHORD_PROGRESSION: Array<{ bass: number; pad: number[]; arp: number[] }> = [
   {
     bass: 36.71, // D1
@@ -54,7 +54,7 @@ const CHORD_PROGRESSION: Array<{ bass: number; pad: number[]; arp: number[] }> =
     arp: [587.33, 698.46, 880.0, 1046.5, 1318.51, 1760.0],
   },
   {
-    bass: 29.14, // Bb0 (with harmonic at 58.27)
+    bass: 29.14, // Bb0
     pad: [116.54, 174.61, 220.0, 293.66, 349.23], // Bbmaj7
     arp: [587.33, 698.46, 880.0, 1174.66, 1396.91, 1760.0],
   },
@@ -64,7 +64,7 @@ const CHORD_PROGRESSION: Array<{ bass: number; pad: number[]; arp: number[] }> =
     arp: [523.25, 659.25, 698.46, 880.0, 1046.5, 1567.98],
   },
   {
-    bass: 32.7, // C1 -> A1 tension
+    bass: 32.7, // C1
     pad: [130.81, 196.0, 220.0, 293.66, 329.63], // C6/9
     arp: [523.25, 587.33, 659.25, 783.99, 1046.5, 1318.51],
   },
@@ -78,10 +78,48 @@ function prettifyTitle(raw: string, fallbackIndex: number): string {
   return clean.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
 }
 
+function configurePlaybackAudioSession() {
+  if (typeof navigator === 'undefined') return
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } }
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback'
+    }
+  } catch {
+    // Ignore unsupported audioSession API
+  }
+}
+
 /**
- * Non-stop, auto-playing music engine with dual-deck crossfading for `./music/` tracks,
- * local folder/file picker fallback, 3-band Web Audio `AnalyserNode` beat detection,
- * and a goosebump-inducing Web Audio API Cinematic Fallback Soundtrack.
+ * On mobile devices, iOS/Safari, and in-app QR scanner WebViews, routing `<audio>` through
+ * `createMediaElementSource()` can output silence (WebKit streaming bug, iOS hardware silent-switch
+ * muting Web Audio, or suspended AudioContext). Native `<audio>` playback is 100% reliable there.
+ */
+function shouldUseNativeAudio(): boolean {
+  if (typeof navigator === 'undefined') return true
+  const ua = navigator.userAgent || ''
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua)
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua)
+  const isWebView = /wv|FBAN|FBAV|Instagram|Line|MicroMessenger|Twitter|Snapchat|TikTok/i.test(ua)
+  return isMobile || isIOS || isSafari || isWebView
+}
+
+function isMediaSourceError(err: unknown, audio?: HTMLAudioElement | null): boolean {
+  if (audio?.error) return true
+  if (err && typeof err === 'object' && 'name' in err) {
+    const name = String((err as { name?: unknown }).name)
+    return name === 'NotSupportedError'
+  }
+  return false
+}
+
+/**
+ * Continuous music engine built for instant desktop AND mobile/QR-code playback:
+ * - Native `<audio>` output on iOS, Android, Safari, and QR in-app WebViews (bypasses silent-switch & WebKit bugs)
+ * - Dual-deck Web Audio `AnalyserNode` crossfading on desktop browsers
+ * - Synchronous user-gesture unlock chain (never breaks activation with `await` before `.play()`)
+ * - Built-in Web Audio API Cinematic Fallback Soundtrack if local audio files are unavailable
  */
 export class MusicEngine {
   private ctx: AudioContext | null = null
@@ -92,8 +130,12 @@ export class MusicEngine {
 
   private decks: [Deck, Deck] | null = null
   private activeDeckIdx: 0 | 1 = 0
+  private useNativeAudio: boolean
   private crossfading = false
   private crossfadeToken = 0
+  private failedTracks = new Set<number>()
+  private bootWatchdog: number | null = null
+  private disposed = false
 
   // Built-in Web Audio API Cinematic Fallback Soundtrack nodes
   private synthBus: GainNode | null = null
@@ -111,7 +153,7 @@ export class MusicEngine {
   private status: MusicStatus = 'loading'
   private needsGesture = false
   private muted = false
-  private volume = 0.82
+  private volume = 0.85
   private onSnapshot?: (snapshot: MusicSnapshot) => void
 
   private avgBass = 0.24
@@ -132,7 +174,13 @@ export class MusicEngine {
 
   constructor(onSnapshot?: (snapshot: MusicSnapshot) => void) {
     this.onSnapshot = onSnapshot
-    void this.preloadFromLocalFolder()
+    this.useNativeAudio = shouldUseNativeAudio()
+    if (typeof window !== 'undefined') {
+      this.ensureDecks()
+      this.prepareInitialDeck()
+      void this.discoverServerTracks()
+      this.tryAutoplayOnBoot()
+    }
   }
 
   get currentTime(): number | null {
@@ -141,7 +189,7 @@ export class MusicEngine {
       return Math.max(0, this.ctx.currentTime - this.synthStartClock)
     }
     const deck = this.activeDeck
-    if (!deck || this.status !== 'playing' || !Number.isFinite(deck.audio.currentTime)) {
+    if (!deck || this.status !== 'playing' || deck.audio.paused || !Number.isFinite(deck.audio.currentTime)) {
       return null
     }
     return deck.audio.currentTime
@@ -152,11 +200,11 @@ export class MusicEngine {
     if (this.status === 'fallback' || this.trackIndex === SYNTH_TRACK_INDEX) {
       return this.synthActive && this.ctx?.state === 'running'
     }
-    return this.status === 'playing'
+    return this.status === 'playing' && !(this.activeDeck?.audio.paused ?? true)
   }
 
   get isLocalAudioPlaying(): boolean {
-    return this.status === 'playing' && this.trackIndex !== SYNTH_TRACK_INDEX && !this.muted && this.volume > 0.001
+    return this.isPlaying && this.trackIndex !== SYNTH_TRACK_INDEX
   }
 
   get currentTrackTitle(): string {
@@ -188,54 +236,174 @@ export class MusicEngine {
   }
 
   private emitSnapshot() {
+    if (this.disposed) return
     this.onSnapshot?.(this.snapshot)
   }
 
-  /** Discover `./music/` files dynamically when served via HTTP, otherwise use `MUSIC_CONFIG`. */
-  private async preloadFromLocalFolder() {
-    if (typeof window === 'undefined') return
-
-    try {
-      const res = await fetch('/api/music', { cache: 'no-store' })
-      if (res.ok) {
-        const data = (await res.json()) as { tracks?: MusicTrack[] }
-        if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-          this.playlist = data.tracks.map((t, i) => ({
-            title: prettifyTitle(t.title, i),
-            url: t.url,
-          }))
-        }
-      }
-    } catch {
-      // Running via file:// or static server — keep MUSIC_CONFIG
+  private clearBootWatchdog() {
+    if (this.bootWatchdog !== null) {
+      window.clearTimeout(this.bootWatchdog)
+      this.bootWatchdog = null
     }
-
-    await this.loadFirstAvailable(0, false)
   }
 
-  private async loadFirstAvailable(startIndex: number, crossfade: boolean) {
-    this.ensureDecks()
-    for (let offset = 0; offset < this.playlist.length; offset++) {
-      const idx = (startIndex + offset) % this.playlist.length
-      const track = this.playlist[idx]
-      const targetDeckIdx: 0 | 1 = crossfade ? (this.activeDeckIdx === 0 ? 1 : 0) : this.activeDeckIdx
-      const ok = await this.tryLoadTrackOnDeck(this.decks![targetDeckIdx], track)
-      if (ok) {
-        this.trackIndex = idx
-        this.decks![targetDeckIdx].audio.loop = this.playlist.length <= 1
-        this.stopSynthFallback()
-        if (crossfade && this.status === 'playing') {
-          await this.executeCrossfadeTo(targetDeckIdx, 0.95)
-        } else {
-          this.activeDeckIdx = targetDeckIdx
-          this.status = 'ready'
-          this.emitSnapshot()
-          await this.tryStartActiveDeck()
+  private syncDeckNativeLevels() {
+    if (!this.decks) return
+    for (let i = 0; i < 2; i++) {
+      const audio = this.decks[i].audio
+      const active = i === this.activeDeckIdx
+      if (this.useNativeAudio) {
+        audio.muted = this.muted || !active
+        try {
+          audio.volume = this.muted || !active ? 0 : this.volume
+        } catch {
+          // iOS Safari treats HTMLAudioElement.volume as read-only
         }
-        return
+      } else {
+        audio.muted = false
+        try {
+          audio.volume = 1
+        } catch {
+          // ignore
+        }
       }
     }
-    // No local audio track could be loaded — seamlessly activate built-in Web Audio Cinematic Fallback Soundtrack
+  }
+
+  private prepareInitialDeck() {
+    const deck = this.activeDeck
+    const first = this.playlist[0]
+    if (!deck || !first) return
+    deck.audio.src = first.url
+    deck.audio.loop = this.playlist.length <= 1
+    this.syncDeckNativeLevels()
+  }
+
+  /** Discover extra tracks from `/api/music` in the background without interrupting playback. */
+  private async discoverServerTracks() {
+    if (typeof window === 'undefined') return
+    try {
+      const res = await fetch('/api/music', { cache: 'no-store' })
+      if (!res.ok || this.disposed) return
+      const data = (await res.json()) as { tracks?: MusicTrack[] }
+      if (!Array.isArray(data.tracks) || data.tracks.length === 0) return
+
+      const discovered: MusicTrack[] = data.tracks.map((t, i) => ({
+        title: prettifyTitle(t.title, i),
+        url: t.url.startsWith('./') ? t.url.slice(1) : t.url,
+      }))
+
+      // Preserve currently playing/loaded track index if its URL still exists
+      const currentUrl = this.playlist[this.trackIndex]?.url
+      this.playlist = discovered
+      const matchedIdx = currentUrl ? this.playlist.findIndex((t) => t.url === currentUrl) : 0
+      if (this.trackIndex !== SYNTH_TRACK_INDEX) {
+        this.trackIndex = matchedIdx >= 0 ? matchedIdx : 0
+      }
+      if (this.activeDeck) {
+        this.activeDeck.audio.loop = this.playlist.length <= 1
+      }
+      this.emitSnapshot()
+    } catch {
+      // Running via file:// or static hosting without API — keep MUSIC_CONFIG
+    }
+  }
+
+  /** Attempt immediate autoplay on boot; if mobile/QR browser blocks it, expose `needsGesture` within milliseconds. */
+  private tryAutoplayOnBoot() {
+    const deck = this.activeDeck
+    if (!deck || this.playlist.length === 0) {
+      this.activateSynthFallback()
+      return
+    }
+
+    configurePlaybackAudioSession()
+
+    if (!this.useNativeAudio) {
+      const ok = this.ensureGraph()
+      if (ok && this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {})
+      }
+    }
+
+    this.syncDeckNativeLevels()
+
+    // Watchdog: some mobile QR WebViews leave play() unsettled before a user gesture
+    this.clearBootWatchdog()
+    this.bootWatchdog = window.setTimeout(() => {
+      this.bootWatchdog = null
+      if (this.disposed) return
+      if (this.status !== 'playing' && this.status !== 'fallback') {
+        this.status = 'ready'
+        this.needsGesture = true
+        this.emitSnapshot()
+      }
+    }, 650)
+
+    try {
+      const playPromise = deck.audio.play()
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            if (this.disposed) return
+            this.clearBootWatchdog()
+            // On desktop Web Audio mode, ensure AudioContext actually started running too
+            if (!this.useNativeAudio && this.ctx && this.ctx.state !== 'running') {
+              deck.audio.pause()
+              this.status = 'ready'
+              this.needsGesture = true
+              this.emitSnapshot()
+              return
+            }
+            this.status = 'playing'
+            this.needsGesture = false
+            this.emitSnapshot()
+          })
+          .catch((err) => {
+            if (this.disposed) return
+            this.clearBootWatchdog()
+            if (isMediaSourceError(err, deck.audio)) {
+              this.handleTrackFailure(this.trackIndex, false)
+            } else {
+              this.status = 'ready'
+              this.needsGesture = true
+              this.emitSnapshot()
+            }
+          })
+      } else {
+        this.clearBootWatchdog()
+        this.status = 'playing'
+        this.needsGesture = false
+        this.emitSnapshot()
+      }
+    } catch {
+      this.clearBootWatchdog()
+      this.status = 'ready'
+      this.needsGesture = true
+      this.emitSnapshot()
+    }
+  }
+
+  private handleTrackFailure(failedIdx: number, fromUserGesture: boolean) {
+    this.failedTracks.add(failedIdx)
+    for (let offset = 1; offset < this.playlist.length; offset++) {
+      const nextIdx = (failedIdx + offset) % this.playlist.length
+      if (!this.failedTracks.has(nextIdx)) {
+        this.trackIndex = nextIdx
+        const deck = this.activeDeck
+        if (deck) {
+          deck.audio.src = this.playlist[nextIdx].url
+          deck.audio.loop = this.playlist.length <= 1
+          if (fromUserGesture) {
+            this.playActiveDeckSync()
+          } else {
+            this.tryAutoplayOnBoot()
+          }
+          return
+        }
+      }
+    }
+    // Every MP3 track failed to load — activate built-in Web Audio Cinematic Synth fallback
     this.activateSynthFallback()
   }
 
@@ -243,17 +411,53 @@ export class MusicEngine {
     if (this.decks) return
     const makeAudio = (deckIdx: 0 | 1): Deck => {
       const audio = document.createElement('audio')
-      audio.crossOrigin = 'anonymous'
       audio.preload = 'auto'
       audio.loop = false
+      audio.setAttribute('playsinline', '')
+      audio.setAttribute('webkit-playsinline', '')
+      ;(audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true
+      // Only set crossOrigin when using Web Audio MediaElementSource on desktop
+      if (!this.useNativeAudio) {
+        audio.crossOrigin = 'anonymous'
+      }
       audio.addEventListener('ended', () => {
+        if (this.disposed) return
         if (deckIdx !== this.activeDeckIdx) return
         if (this.status === 'fallback' || this.trackIndex === SYNTH_TRACK_INDEX) return
         if (this.playlist.length > 1) {
-          void this.crossfadeToNext(1.2)
+          if (this.useNativeAudio) {
+            // Reuse the SAME blessed <audio> element on mobile/iOS so track 2 never hits NotAllowedError
+            const nextIdx = (this.trackIndex + 1) % this.playlist.length
+            this.trackIndex = nextIdx
+            audio.src = this.playlist[nextIdx].url
+            audio.currentTime = 0
+            this.syncDeckNativeLevels()
+            void audio
+              .play()
+              .then(() => {
+                this.status = 'playing'
+                this.needsGesture = false
+                this.emitSnapshot()
+              })
+              .catch(() => {
+                this.status = 'ready'
+                this.needsGesture = true
+                this.emitSnapshot()
+              })
+          } else {
+            void this.crossfadeToNext(1.2)
+          }
         } else {
           audio.currentTime = 0
-          void this.tryStartActiveDeck()
+          this.playActiveDeckSync()
+        }
+      })
+      audio.addEventListener('error', () => {
+        if (this.disposed) return
+        if (deckIdx !== this.activeDeckIdx) return
+        if (!audio.getAttribute('src')) return
+        if (this.status === 'playing' || this.status === 'loading') {
+          this.handleTrackFailure(this.trackIndex, this.status === 'playing')
         }
       })
       return { audio, source: null, gain: null }
@@ -295,17 +499,20 @@ export class MusicEngine {
       this.compressor = compressor
       this.freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount))
 
-      this.connectDecksToGraph()
+      if (!this.useNativeAudio) {
+        this.connectDecksToGraph()
+      }
       return true
     } catch {
       this.ctx = null
       this.analyser = null
+      this.useNativeAudio = true
       return false
     }
   }
 
   private connectDecksToGraph() {
-    if (!this.ctx || !this.analyser || !this.decks) return
+    if (this.useNativeAudio || !this.ctx || !this.analyser || !this.decks) return
     for (let i = 0; i < 2; i++) {
       const deck = this.decks[i]
       if (!deck.source) {
@@ -316,9 +523,92 @@ export class MusicEngine {
           deck.source.connect(deck.gain)
           deck.gain.connect(this.analyser)
         } catch {
-          // Already connected or unsupported
+          // Fallback to native playback if MediaElementSource cannot be created
+          this.useNativeAudio = true
+          this.syncDeckNativeLevels()
+          return
         }
       }
+    }
+  }
+
+  /**
+   * Synchronously initiate playback on the active deck (MUST NOT `await` before `.play()` so mobile
+   * browsers preserve user gesture activation!).
+   */
+  private playActiveDeckSync(): Promise<boolean> {
+    this.ensureDecks()
+    const deck = this.activeDeck
+    if (!deck) return Promise.resolve(false)
+
+    configurePlaybackAudioSession()
+
+    const track = this.playlist[this.trackIndex] ?? this.playlist[0]
+    if (!track) {
+      this.activateSynthFallback()
+      return Promise.resolve(this.synthActive)
+    }
+
+    if (!deck.audio.getAttribute('src')) {
+      deck.audio.src = track.url
+      deck.audio.loop = this.playlist.length <= 1
+    }
+
+    if (!this.useNativeAudio) {
+      this.ensureGraph()
+      this.connectDecksToGraph()
+      if (this.ctx) {
+        const state = this.ctx.state as string
+        if (state === 'suspended' || state === 'interrupted') {
+          void this.ctx.resume().catch(() => {})
+        }
+        if (deck.gain) {
+          deck.gain.gain.cancelScheduledValues(this.ctx.currentTime)
+          deck.gain.gain.setValueAtTime(1, this.ctx.currentTime)
+        }
+        const other = this.inactiveDeck
+        if (other?.gain) {
+          other.gain.gain.cancelScheduledValues(this.ctx.currentTime)
+          other.gain.gain.setValueAtTime(0, this.ctx.currentTime)
+        }
+      }
+    }
+
+    this.syncDeckNativeLevels()
+    this.clearBootWatchdog()
+
+    try {
+      const playPromise = deck.audio.play()
+      if (!playPromise || typeof playPromise.then !== 'function') {
+        this.status = 'playing'
+        this.needsGesture = false
+        this.emitSnapshot()
+        return Promise.resolve(true)
+      }
+      return playPromise
+        .then(() => {
+          if (this.disposed) return false
+          this.status = 'playing'
+          this.needsGesture = false
+          this.emitSnapshot()
+          return true
+        })
+        .catch((err) => {
+          if (this.disposed) return false
+          if (isMediaSourceError(err, deck.audio)) {
+            this.handleTrackFailure(this.trackIndex, true)
+            return this.status === 'fallback' || this.status === 'playing'
+          }
+          this.status = 'ready'
+          this.needsGesture = true
+          this.emitSnapshot()
+          return false
+        })
+    } catch {
+      this.status = 'ready'
+      this.needsGesture = true
+      this.emitSnapshot()
+      return Promise.resolve(false)
     }
   }
 
@@ -329,7 +619,7 @@ export class MusicEngine {
       const done = (ok: boolean) => {
         if (settled) return
         settled = true
-        audio.removeEventListener('canplaythrough', onReady)
+        audio.removeEventListener('canplay', onReady)
         audio.removeEventListener('loadeddata', onReady)
         audio.removeEventListener('error', onError)
         window.clearTimeout(timer)
@@ -337,45 +627,14 @@ export class MusicEngine {
       }
       const onReady = () => done(true)
       const onError = () => done(false)
-      const timer = window.setTimeout(() => done(audio.readyState >= 2), 4500)
+      const timer = window.setTimeout(() => done(!audio.error), 3500)
 
-      audio.addEventListener('canplaythrough', onReady, { once: true })
+      audio.addEventListener('canplay', onReady, { once: true })
       audio.addEventListener('loadeddata', onReady, { once: true })
       audio.addEventListener('error', onError, { once: true })
       audio.src = track.url
       audio.load()
     })
-  }
-
-  private async tryStartActiveDeck(): Promise<boolean> {
-    const deck = this.activeDeck
-    if (!deck) return false
-    try {
-      this.ensureGraph()
-      this.connectDecksToGraph()
-      if (this.ctx && this.ctx.state === 'suspended') {
-        await this.ctx.resume()
-      }
-      if (deck.gain && this.ctx) {
-        deck.gain.gain.cancelScheduledValues(this.ctx.currentTime)
-        deck.gain.gain.setValueAtTime(1, this.ctx.currentTime)
-      }
-      const other = this.inactiveDeck
-      if (other?.gain && this.ctx) {
-        other.gain.gain.cancelScheduledValues(this.ctx.currentTime)
-        other.gain.gain.setValueAtTime(0, this.ctx.currentTime)
-      }
-      await deck.audio.play()
-      this.status = 'playing'
-      this.needsGesture = false
-      this.emitSnapshot()
-      return true
-    } catch {
-      this.status = 'ready'
-      this.needsGesture = true
-      this.emitSnapshot()
-      return false
-    }
   }
 
   private async executeCrossfadeTo(nextDeckIdx: 0 | 1, durationSec: number) {
@@ -388,8 +647,11 @@ export class MusicEngine {
     try {
       this.ensureGraph()
       this.connectDecksToGraph()
-      if (this.ctx && this.ctx.state === 'suspended') {
-        await this.ctx.resume()
+      if (this.ctx) {
+        const state = this.ctx.state as string
+        if (state === 'suspended' || state === 'interrupted') {
+          void this.ctx.resume().catch(() => {})
+        }
       }
       incoming.audio.currentTime = 0
       const now = this.ctx?.currentTime ?? 0
@@ -431,6 +693,7 @@ export class MusicEngine {
 
   private async crossfadeToNext(durationSec = CROSSFADE_SEC) {
     if (this.crossfading || this.playlist.length <= 1 || !this.decks) return
+    if (this.useNativeAudio) return
     this.crossfading = true
     const nextTrackIdx = (this.trackIndex + 1) % this.playlist.length
     const nextDeckIdx: 0 | 1 = this.activeDeckIdx === 0 ? 1 : 0
@@ -447,6 +710,7 @@ export class MusicEngine {
   // ── Built-In Web Audio API Cinematic Fallback Soundtrack ─────────
 
   private activateSynthFallback() {
+    this.clearBootWatchdog()
     this.status = 'fallback'
     this.trackIndex = SYNTH_TRACK_INDEX
     if (this.decks) {
@@ -455,6 +719,7 @@ export class MusicEngine {
         if (d.gain && this.ctx) d.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08)
       }
     }
+    configurePlaybackAudioSession()
     const ok = this.ensureGraph()
     if (!ok || !this.ctx || !this.analyser) {
       this.needsGesture = true
@@ -462,7 +727,8 @@ export class MusicEngine {
       return
     }
     this.startSynthNodes()
-    if (this.ctx.state === 'suspended') {
+    const state = this.ctx.state as string
+    if (state === 'suspended' || state === 'interrupted') {
       void this.ctx
         .resume()
         .then(() => {
@@ -495,7 +761,6 @@ export class MusicEngine {
     bus.gain.linearRampToValueAtTime(0.85, ctx.currentTime + 1.4)
     bus.connect(this.analyser)
 
-    // Lush orchestral pad filter with slow breathing swell LFO
     const padFilter = ctx.createBiquadFilter()
     padFilter.type = 'lowpass'
     padFilter.frequency.value = 540
@@ -523,9 +788,8 @@ export class MusicEngine {
       }
     })
 
-    // Stereo shimmer delay for high crystalline arpeggios
     const delayL = ctx.createDelay(1.0)
-    delayL.delayTime.value = 0.277 // dotted 8th at ~108 BPM
+    delayL.delayTime.value = 0.277
     const delayR = ctx.createDelay(1.0)
     delayR.delayTime.value = 0.416
     const fbL = ctx.createGain()
@@ -559,7 +823,6 @@ export class MusicEngine {
     this.synthStep = 0
     this.synthStartClock = ctx.currentTime
 
-    // 108 BPM -> 8th-note step = 277.7ms
     this.scheduleSynthStep()
     this.synthTimer = window.setInterval(() => this.scheduleSynthStep(), 278)
   }
@@ -574,7 +837,6 @@ export class MusicEngine {
     const chord = CHORD_PROGRESSION[chordIdx]
     const now = ctx.currentTime + 0.02
 
-    // 1. Evolving orchestral pad chord transition + majestic filter swell
     if (stepInBar === 0) {
       chord.pad.forEach((freq, i) => {
         const oscA = this.synthPadOscs[i * 2]
@@ -590,7 +852,6 @@ export class MusicEngine {
       }
     }
 
-    // 2. Deep sub-bass heartbeat pulse ("lub-dub" on steps 0, 2, 8, 10)
     const isStrongBeat = stepInBar === 0 || stepInBar === 8
     const isEchoBeat = stepInBar === 2 || stepInBar === 10
     if (isStrongBeat || isEchoBeat) {
@@ -610,7 +871,6 @@ export class MusicEngine {
       sub.stop(now + 0.66)
     }
 
-    // 3. Shimmering high crystalline arpeggio
     const arpPattern = [0, 1, 2, 4, 3, 2, 5, 3, 1, 2, 4, 5, 4, 3, 2, 1]
     const noteFreq = chord.arp[arpPattern[stepInBar] % chord.arp.length]
     const arpOsc = ctx.createOscillator()
@@ -673,32 +933,65 @@ export class MusicEngine {
 
   // ── Public Controls (Continuous Unstoppable Playback) ────────────
 
-  /** Unlock and start playback on the very first click, tap, scroll, or keypress. */
-  async unlock(): Promise<boolean> {
-    this.ensureGraph()
-    if (this.ctx && this.ctx.state === 'suspended') {
-      try {
-        await this.ctx.resume()
-      } catch {
-        // Ignore until next user gesture
-      }
-    }
+  /**
+   * Synchronously unlock and start playback on the user's tap, click, or keypress.
+   * Calls `audio.play()` BEFORE any `await` so mobile/iOS/QR WebViews always allow playback.
+   */
+  unlock(): Promise<boolean> {
+    configurePlaybackAudioSession()
 
     if (this.status === 'fallback' || this.trackIndex === SYNTH_TRACK_INDEX) {
+      this.ensureGraph()
       if (!this.synthActive) this.startSynthNodes()
-      const running = this.ctx?.state === 'running'
-      if (running) {
-        this.needsGesture = false
-        this.emitSnapshot()
+      if (this.ctx) {
+        const state = this.ctx.state as string
+        if (state === 'suspended' || state === 'interrupted') {
+          return this.ctx
+            .resume()
+            .then(() => {
+              const running = this.ctx?.state === 'running'
+              if (running) {
+                this.needsGesture = false
+                this.emitSnapshot()
+              }
+              return running
+            })
+            .catch(() => false)
+        }
+        const running = this.ctx.state === 'running'
+        if (running) {
+          this.needsGesture = false
+          this.emitSnapshot()
+        }
+        return Promise.resolve(running)
       }
-      return running
+      return Promise.resolve(false)
     }
 
-    if (this.status === 'playing' && !this.needsGesture) {
-      return true
+    if (this.status === 'playing' && !this.needsGesture && this.activeDeck && !this.activeDeck.audio.paused) {
+      if (!this.useNativeAudio && this.ctx) {
+        const state = this.ctx.state as string
+        if (state === 'suspended' || state === 'interrupted') {
+          void this.ctx.resume().catch(() => {})
+        }
+      }
+      return Promise.resolve(true)
     }
 
-    return this.tryStartActiveDeck()
+    return this.playActiveDeckSync()
+  }
+
+  /** Resume audio cleanly after returning from background / screen lock. */
+  resumeIfNeeded() {
+    if (this.muted || this.disposed) return
+    if (this.status === 'playing' && this.activeDeck?.audio.paused) {
+      void this.unlock()
+    } else if (this.status === 'fallback' && this.ctx) {
+      const state = this.ctx.state as string
+      if (state === 'suspended' || state === 'interrupted') {
+        void this.unlock()
+      }
+    }
   }
 
   /** Load user-selected local audio files (folder or file picker fallback). */
@@ -713,6 +1006,7 @@ export class MusicEngine {
       if (item.objectUrl) URL.revokeObjectURL(item.url)
     }
 
+    this.failedTracks.clear()
     this.playlist = audioFiles.map((file, i) => ({
       title: prettifyTitle(file.name, i),
       url: URL.createObjectURL(file),
@@ -720,26 +1014,44 @@ export class MusicEngine {
     }))
     this.trackIndex = 0
     this.muted = false
+    this.stopSynthFallback()
+    this.ensureDecks()
+    const deck = this.activeDeck
+    if (deck) {
+      deck.audio.src = this.playlist[0].url
+      deck.audio.loop = this.playlist.length <= 1
+    }
     this.updateMasterGain()
-    await this.loadFirstAvailable(0, this.status === 'playing')
-    return this.status === 'playing' || this.status === 'ready'
+    return this.playActiveDeckSync()
   }
 
-  /** Crossfade to a specific track index (or -1 for the built-in Cinematic Synth). */
+  /** Switch or crossfade to a specific track index (or -1 for the built-in Cinematic Synth). */
   async selectTrack(index: number) {
     if (index === SYNTH_TRACK_INDEX) {
       this.activateSynthFallback()
       return
     }
     if (index < 0 || index >= this.playlist.length) return
-    if (index === this.trackIndex && this.status === 'playing') return
+    if (index === this.trackIndex && this.status === 'playing' && !this.activeDeck?.audio.paused) return
 
     this.ensureDecks()
     this.stopSynthFallback()
+
+    if (this.useNativeAudio) {
+      // Reuse Deck 0 synchronously so iOS Safari keeps user activation intact
+      this.trackIndex = index
+      const deck = this.activeDeck!
+      deck.audio.src = this.playlist[index].url
+      deck.audio.loop = this.playlist.length <= 1
+      deck.audio.currentTime = 0
+      await this.playActiveDeckSync()
+      return
+    }
+
     const targetDeckIdx: 0 | 1 = this.status === 'playing' ? (this.activeDeckIdx === 0 ? 1 : 0) : this.activeDeckIdx
     const ok = await this.tryLoadTrackOnDeck(this.decks![targetDeckIdx], this.playlist[index])
     if (!ok) {
-      await this.loadFirstAvailable((index + 1) % this.playlist.length, this.status === 'playing')
+      this.handleTrackFailure(index, true)
       return
     }
     this.trackIndex = index
@@ -748,7 +1060,7 @@ export class MusicEngine {
       await this.executeCrossfadeTo(targetDeckIdx, 0.9)
     } else {
       this.activeDeckIdx = targetDeckIdx
-      await this.tryStartActiveDeck()
+      await this.playActiveDeckSync()
     }
   }
 
@@ -772,16 +1084,19 @@ export class MusicEngine {
   restartFromZero() {
     if (this.status === 'fallback' || this.trackIndex === SYNTH_TRACK_INDEX) {
       if (this.ctx) this.synthStartClock = this.ctx.currentTime
+      void this.unlock()
       return
     }
     const deck = this.activeDeck
     if (!deck) return
     try {
-      deck.audio.currentTime = 0
-      void this.tryStartActiveDeck()
+      if (deck.audio.readyState >= 1) {
+        deck.audio.currentTime = 0
+      }
     } catch {
       // Ignore seek errors before metadata is ready
     }
+    void this.playActiveDeckSync()
   }
 
   /** Align active track playback time when the user scrubs the 5-stage timeline. */
@@ -815,13 +1130,14 @@ export class MusicEngine {
   setMuted(muted: boolean) {
     this.muted = muted
     this.updateMasterGain()
-    if (!muted && this.needsGesture) {
+    if (!muted && (this.needsGesture || this.activeDeck?.audio.paused)) {
       void this.unlock()
     }
     this.emitSnapshot()
   }
 
   private updateMasterGain() {
+    this.syncDeckNativeLevels()
     if (!this.masterGain || !this.ctx) return
     const target = this.muted ? 0 : this.volume
     this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime)
@@ -834,8 +1150,9 @@ export class MusicEngine {
     this.bands.midPeak = false
     this.bands.highPeak = false
 
-    // Automatic seamless track crossfade when approaching the end of a multi-track song
+    // Automatic seamless track crossfade on desktop multi-deck mode
     if (
+      !this.useNativeAudio &&
       this.status === 'playing' &&
       this.trackIndex !== SYNTH_TRACK_INDEX &&
       this.playlist.length > 1 &&
@@ -850,6 +1167,34 @@ export class MusicEngine {
           void this.crossfadeToNext(remaining)
         }
       }
+    }
+
+    // Native mobile/Safari audio playback: drive vibrant rhythm-synced bands from live audio.currentTime
+    if (this.useNativeAudio && this.isLocalAudioPlaying) {
+      const t = this.activeDeck?.audio.currentTime ?? clock
+      const beatPhase = (t * 2.02) % 1 // ~121 BPM upbeat pulse
+      const rawBass = Math.pow(Math.max(0, 1 - beatPhase * 2.6), 2) * 0.72 + 0.16
+      const rawMids = 0.28 + 0.28 * (0.5 + 0.5 * Math.sin(t * 4.04)) + 0.12 * Math.sin(t * 1.35)
+      const rawHighs = 0.18 + 0.24 * Math.pow(0.5 + 0.5 * Math.sin(t * 8.08 + 0.7), 2)
+
+      const smooth = 1 - Math.exp(-dt * 14)
+      this.bands.subBass += (rawBass - this.bands.subBass) * smooth
+      this.bands.mids += (rawMids - this.bands.mids) * smooth
+      this.bands.highs += (rawHighs - this.bands.highs) * smooth
+
+      if (beatPhase < 0.08 && clock - this.lastBassPeakAt > 0.45) {
+        this.lastBassPeakAt = clock
+        this.bands.subBassPeak = true
+      }
+      if (rawMids > 0.56 && clock - this.lastMidPeakAt > 0.65) {
+        this.lastMidPeakAt = clock
+        this.bands.midPeak = true
+      }
+      if (rawHighs > 0.36 && clock - this.lastHighPeakAt > 0.28) {
+        this.lastHighPeakAt = clock
+        this.bands.highPeak = true
+      }
+      return this.bands
     }
 
     const activeGraph =
@@ -912,11 +1257,14 @@ export class MusicEngine {
   }
 
   dispose() {
+    this.disposed = true
+    this.clearBootWatchdog()
     this.stopSynthFallback()
     if (this.decks) {
       for (const deck of this.decks) {
         deck.audio.pause()
-        deck.audio.src = ''
+        deck.audio.removeAttribute('src')
+        deck.audio.load()
       }
       this.decks = null
     }

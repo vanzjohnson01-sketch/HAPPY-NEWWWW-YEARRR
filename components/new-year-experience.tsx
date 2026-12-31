@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Volume2 } from 'lucide-react'
+import { Sparkles, Volume2 } from 'lucide-react'
 import { CountdownOverlay } from './countdown-overlay'
 import { ControlDock } from './control-dock'
 import { MUSIC_CONFIG, type MusicSnapshot } from '@/lib/show/music'
@@ -13,7 +13,7 @@ const INITIAL_MUSIC: MusicSnapshot = {
   tracks: MUSIC_CONFIG.map((t) => ({ title: t.title, url: t.url })),
   trackIndex: 0,
   trackTitle: MUSIC_CONFIG[0]?.title ?? 'Midnight Spark',
-  volume: 0.82,
+  volume: 0.85,
   muted: false,
   isSynthFallback: false,
 }
@@ -30,6 +30,7 @@ export default function NewYearExperience() {
   const [timelineTime, setTimelineTime] = useState(0)
   const [stageIndex, setStageIndex] = useState(0)
   const [failed, setFailed] = useState(false)
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -107,17 +108,37 @@ export default function NewYearExperience() {
     stageRef.current?.seekSequence(seconds)
   }, [])
 
+  useEffect(() => {
+    if (music.status === 'playing' && !music.needsGesture) {
+      setWelcomeDismissed(true)
+    }
+  }, [music.status, music.needsGesture])
+
+  const handleBeginWithSound = useCallback(() => {
+    setWelcomeDismissed(true)
+    stageRef.current?.beginWithSound()
+  }, [])
+
+  const handleBeginMuted = useCallback((event: React.MouseEvent) => {
+    event.stopPropagation()
+    setWelcomeDismissed(true)
+    stageRef.current?.beginMuted()
+  }, [])
+
   const handleUnlockSound = useCallback(() => {
+    setWelcomeDismissed(true)
     stageRef.current?.setMuted(false)
     void stageRef.current?.unlockMusic()
   }, [])
 
   const handleReplay = useCallback(() => {
+    setWelcomeDismissed(true)
     setCardsVisible(false)
     stageRef.current?.startShow()
   }, [])
 
-  const showTapForSound = music.needsGesture && !music.muted && !failed
+  const showWelcomeSoundPrompt = !failed && !welcomeDismissed && music.needsGesture && !music.muted
+  const showTapForSound = !failed && welcomeDismissed && music.needsGesture && !music.muted
 
   return (
     <main
@@ -135,7 +156,54 @@ export default function NewYearExperience() {
 
       <div className="vignette pointer-events-none absolute inset-0" aria-hidden="true" />
 
-      {/* Tiny, non-blocking floating "Tap for Sound" corner pill that fades away the instant audio starts */}
+      {/* Full-screen Tap-to-Start Sound & Music prompt for mobile / QR-code browsers that block autoplay */}
+      {showWelcomeSoundPrompt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Start Happy New Year 2027 with sound and music"
+          onClick={handleBeginWithSound}
+          className="fixed inset-0 z-30 flex cursor-pointer flex-col items-center justify-center bg-background/45 px-6 backdrop-blur-[4px] transition-opacity duration-500"
+        >
+          <div className="glass ui-enter relative flex max-w-sm flex-col items-center rounded-3xl px-7 py-8 text-center">
+            <div
+              className="pointer-events-none absolute -inset-px -z-10 rounded-3xl bg-gradient-to-br from-primary/30 via-accent/20 to-cyan/25 opacity-70 blur-xl"
+              aria-hidden="true"
+            />
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-[11px] font-medium tracking-[0.2em] text-primary uppercase">
+              <Sparkles className="size-3" aria-hidden="true" />
+              Happy New Year
+            </span>
+            <h1 className="text-chrome mt-3 font-display text-6xl font-bold tracking-tight sm:text-7xl">
+              2027
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-foreground/80">
+              Tap anywhere to launch the 3D fireworks show with full soundtrack &amp; sound effects.
+            </p>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                handleBeginWithSound()
+              }}
+              className="mt-6 inline-flex items-center gap-2.5 rounded-full bg-gradient-to-r from-primary via-amber-300 to-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-[0_0_28px_rgba(255,200,87,0.45)] transition-transform duration-200 hover:scale-[1.03] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Volume2 className="size-4 animate-pulse" aria-hidden="true" />
+              <span>Start with Sound &amp; Music</span>
+            </button>
+            <button
+              type="button"
+              data-no-audio-unlock="true"
+              onClick={handleBeginMuted}
+              className="mt-3 text-xs text-muted-foreground/80 underline-offset-4 transition-colors hover:text-foreground hover:underline"
+            >
+              Continue without sound
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact corner pill if audio is paused later (e.g. after app switch or lock screen) */}
       <button
         type="button"
         onClick={handleUnlockSound}

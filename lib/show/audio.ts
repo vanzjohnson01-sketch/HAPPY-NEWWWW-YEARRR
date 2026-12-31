@@ -4,18 +4,37 @@ import { clamp } from './math'
  * Spatial Web Audio API fireworks sound-effects engine:
  * rocket whooshes, seismic sub-bass supernova booms, crisp pops, sparkling crackles, and countdown beats.
  */
+function configurePlaybackAudioSession() {
+  if (typeof navigator === 'undefined') return
+  try {
+    const nav = navigator as Navigator & { audioSession?: { type: string } }
+    if (nav.audioSession && nav.audioSession.type !== 'playback') {
+      nav.audioSession.type = 'playback'
+    }
+  } catch {
+    // Ignore unsupported audioSession API
+  }
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null
   private master: GainNode | null = null
   private noiseBuffer: AudioBuffer | null = null
-  private baseLevel = 0.56
-  private userVolume = 0.82
+  private baseLevel = 0.68
+  private userVolume = 0.85
   private muted = false
   private lastBurstAt = 0
+  private primed = false
+
+  get isRunning(): boolean {
+    return this.ctx?.state === 'running'
+  }
 
   start() {
+    configurePlaybackAudioSession()
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') {
+      const state = this.ctx.state as string
+      if (state === 'suspended' || state === 'interrupted') {
         void this.ctx.resume().catch(() => {})
       }
       return
@@ -39,7 +58,8 @@ export class SoundEngine {
       this.ctx = ctx
       this.master = master
       this.noiseBuffer = this.makeNoise(ctx)
-      if (ctx.state === 'suspended') {
+      const state = ctx.state as string
+      if (state === 'suspended' || state === 'interrupted') {
         void ctx.resume().catch(() => {})
       }
     } catch {
@@ -48,15 +68,32 @@ export class SoundEngine {
     }
   }
 
-  /** Safely unlock suspended audio on the user's first pointer, scroll, or keyboard gesture. */
+  /** Safely unlock suspended/interrupted audio synchronously on the user's tap, click, or keypress. */
   unlock() {
+    configurePlaybackAudioSession()
     if (!this.ctx) {
       this.start()
-      return
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {})
+    const ctx = this.ctx
+    if (!ctx) return
+    const state = ctx.state as string
+    if (state === 'suspended' || state === 'interrupted') {
+      void ctx.resume().catch(() => {})
     }
+    // Prime iOS Safari / mobile WebView audio hardware synchronously inside the user gesture
+    if (!this.primed || state !== 'running') {
+      try {
+        const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 22050)
+        const src = ctx.createBufferSource()
+        src.buffer = silent
+        src.connect(ctx.destination)
+        src.start(0)
+        this.primed = true
+      } catch {
+        // Ignore if context is closed
+      }
+    }
+    this.syncGain()
   }
 
   setVolume(level: number) {
@@ -214,11 +251,12 @@ export class SoundEngine {
   }
 
   /** Countdown beat: deep pulse + crystalline harmonic ping for 3 → 2 → 1. */
-  tick(index: number) {
+  tick(index: number, volume = 1) {
     const ctx = this.ctx
     if (!ctx || ctx.state !== 'running') return
     const t0 = ctx.currentTime + 0.005
     const pitch = [392, 440, 523.25][clamp(index, 0, 2)]
+    const vol = clamp(volume, 0.15, 1.2)
 
     const sub = ctx.createOscillator()
     sub.type = 'sine'
@@ -226,7 +264,7 @@ export class SoundEngine {
     sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.45)
     const subGain = ctx.createGain()
     subGain.gain.setValueAtTime(0.0001, t0)
-    subGain.gain.exponentialRampToValueAtTime(0.52, t0 + 0.012)
+    subGain.gain.exponentialRampToValueAtTime(0.52 * vol, t0 + 0.012)
     subGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.58)
     sub.connect(subGain)
     subGain.connect(this.master!)
@@ -238,7 +276,7 @@ export class SoundEngine {
     ping.frequency.setValueAtTime(pitch, t0)
     const pingGain = ctx.createGain()
     pingGain.gain.setValueAtTime(0.0001, t0)
-    pingGain.gain.exponentialRampToValueAtTime(0.11, t0 + 0.008)
+    pingGain.gain.exponentialRampToValueAtTime(0.14 * vol, t0 + 0.008)
     pingGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.36)
     ping.connect(pingGain)
     pingGain.connect(this.master!)
